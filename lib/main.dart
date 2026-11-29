@@ -72,7 +72,8 @@ class _BugtiCabHomeState extends State<BugtiCabHome> {
     },
   ];
 
-  final List> liveRequests = [
+  final List liveRequests = [
+
 
     {
       'passenger': 'Zeeshan Ali',
