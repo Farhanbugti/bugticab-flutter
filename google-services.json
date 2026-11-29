@@ -7,20 +7,30 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:94190511106:android:0fcb74183508973707731b",
+        "mobilesdk_app_id": "1:94190511106:android:0fcb74103506973707731b",
         "android_client_info": {
           "package_name": "com.example.bugticab"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "94190511106-kpltctp2sj2vuva6lldagof5nrdqu0nc.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
-          "current_key": "AIzaSyCD0yX8wVe2f33CriwjP9nFkOyU8iqEtE"
+          "current_key": "AIzaSyCD0yX6woVe2F30CriwjP9nFkOyU6tqEtE"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "94190511106-kpltctp2sj2vuva6lldagof5nrdqu0nc.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
