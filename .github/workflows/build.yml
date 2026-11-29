@@ -13,23 +13,47 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-      - name: Setup Android, Permissions and Firebase
+      - name: Setup Android, Permissions, Firebase and Icon
         run: |
           flutter create --platforms=android --org=com.example --project-name=bugticab .
           cp google-services.json android/app/google-services.json
-          python3 -c '
-          import glob
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+          python3 - << 'EOF'
+          import glob, os
+          from PIL import Image
+
           for f in glob.glob("android/settings.gradle*"):
-              s = open(f).read().replace("plugins {", "plugins {\n    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false")
-              open(f, "w").write(s)
+              s = open(f).read()
+              if "com.google.gms.google-services" not in s:
+                  s = s.replace('plugins {', 'plugins {\n    id("com.google.gms.google-services") version "4.4.2" apply false')
+                  open(f, "w").write(s)
+
           for f in glob.glob("android/app/build.gradle*"):
-              s = open(f).read().replace("id(\"com.android.application\")", "id(\"com.android.application\")\n    id(\"com.google.gms.google-services\")")
-              s = s.replace("id \"com.android.application\"", "id \"com.android.application\"\n    id \"com.google.gms.google-services\"")
-              open(f, "w").write(s)
+              s = open(f).read()
+              if "com.google.gms.google-services" not in s:
+                  s = s.replace('id("com.android.application")', 'id("com.android.application")\n    id("com.google.gms.google-services")')
+                  s = s.replace('id "com.android.application"', 'id "com.android.application"\n    id "com.google.gms.google-services"')
+                  open(f, "w").write(s)
+
           m = "android/app/src/main/AndroidManifest.xml"
-          ms = open(m).read().replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\"/>\n    <uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\"/>\n    <uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\"/>\n    <application")
-          open(m, "w").write(ms)
-          '
+          ms = open(m).read()
+          perms = (
+              '<uses-permission android:name="android.permission.INTERNET"/>\n'
+              '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n'
+              '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <application'
+          )
+          if "ACCESS_FINE_LOCATION" not in ms:
+              ms = ms.replace("<application", perms)
+              open(m, "w").write(ms)
+
+          imgs = [p for p in glob.glob("*.jpg") + glob.glob("*.png") if not p.startswith("ic_")]
+          if imgs:
+              img = Image.open(imgs[0]).convert("RGBA")
+              for d, sz in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]:
+                  out_dir = f"android/app/src/main/res/mipmap-{d}"
+                  if os.path.isdir(out_dir):
+                      img.resize((sz, sz), Image.Resampling.LANCZOS).save(f"{out_dir}/ic_launcher.png")
+          EOF
       - name: Build Release APK
         run: |
           flutter pub get
