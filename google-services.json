@@ -1,0 +1,35 @@
+{
+  "project_info": {
+    "project_number": "94190511106",
+    "project_id": "bugticab",
+    "storage_bucket": "bugticab.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:94190511106:android:0fcb74183508973707731b",
+        "android_client_info": {
+          "package_name": "com.example.bugticab"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCD0yX8wVe2f33CriwjP9nFkOyU8iqEtE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
+```[span_0](start_span)[span_0](end_span)
+
+Ab yeh 3 aasan kaam karein:
+1. Upar diye gaye box ko **Copy** karein.
+2. GitHub par **`bugticab-flutter`** kholein > **`...`** > **`+ Create new file`** par tap karein.
+3. File ka naam **`google-services.json`** likhein, neeche text **Paste** karein aur **Commit changes** daba dein.
