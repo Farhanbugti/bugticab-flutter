@@ -1,7 +1,7 @@
 name: bugticab
-description: BugtiCab Ride Hailing App
+description: BugtiCab Ride-Hailing Application
 publish_to: 'none'
-version: 1.0.2+3
+version: 1.0.0+1
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -10,14 +10,11 @@ dependencies:
   flutter:
     sdk: flutter
   firebase_core: ^3.6.0
-  firebase_auth: ^5.3.1
   cloud_firestore: ^5.4.4
   flutter_map: ^7.0.2
   latlong2: ^0.9.1
   geolocator: ^13.0.1
   http: ^1.2.2
-  audioplayers: ^6.1.0
-  vibration: ^2.0.0
 
 dev_dependencies:
   flutter_test:
