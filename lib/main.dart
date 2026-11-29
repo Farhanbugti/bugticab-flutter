@@ -43,7 +43,8 @@ class _BugtiCabHomeState extends State<BugtiCabHome> {
 
   final List<String> currencies = ['PKR', 'USD', 'AED', 'GBP', 'EUR'];
 
-  final List> driverOffers = [
+  final List driverOffers = [
+
 
     {
       'name': 'Kamran Khan',
