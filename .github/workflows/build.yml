@@ -17,8 +17,16 @@ jobs:
         run: |
           flutter create --platforms=android --org=com.example --project-name=bugticab .
           cp google-services.json android/app/google-services.json
-          sed -i 's/id "com.android.application"/id "com.android.application"\n    id "com.google.gms.google-services"/' android/app/build.gradle* || true
-          sed -i 's/plugins {/plugins {\n    id "com.google.gms.google-services" version "4.4.2" apply false/' android/settings.gradle* || true
+          python3 -c '
+          import glob
+          for f in glob.glob("android/settings.gradle*"):
+              s = open(f).read().replace("plugins {", "plugins {\n    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false")
+              open(f, "w").write(s)
+          for f in glob.glob("android/app/build.gradle*"):
+              s = open(f).read().replace("id(\"com.android.application\")", "id(\"com.android.application\")\n    id(\"com.google.gms.google-services\")")
+              s = s.replace("id \"com.android.application\"", "id \"com.android.application\"\n    id \"com.google.gms.google-services\"")
+              open(f, "w").write(s)
+          '
       - name: Build Release APK
         run: |
           flutter pub get
