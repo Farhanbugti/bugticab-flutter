@@ -28,7 +28,7 @@ jobs:
         run: |
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"\/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"\/>\n    <uses-permission android:name="android.permission.VIBRATE"\/>\n    <uses-feature android:name="android.hardware.location.gps"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
 
-      - name: Configure Gradle for Firebase
+      - name: Configure Gradle for Firebase & SDK 35
         run: |
           if ! grep -q "com.google.gms.google-services" android/settings.gradle*; then
             sed -i 's/id "com.android.application"/id "com.google.gms.google-services" version "4.4.2" apply false\n    id "com.android.application"/' android/settings.gradle* || true
@@ -36,6 +36,8 @@ jobs:
           if ! grep -q "com.google.gms.google-services" android/app/build.gradle*; then
             sed -i 's/id "com.android.application"/id "com.android.application"\n    id "com.google.gms.google-services"/' android/app/build.gradle* || true
           fi
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/g' android/app/build.gradle* || true
+          sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 35/g' android/app/build.gradle* || true
 
       - name: Get dependencies
         run: flutter pub get
