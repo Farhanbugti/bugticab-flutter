@@ -10,7 +10,6 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -98,7 +97,7 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  String _selectedRole = 'passenger'; // 'passenger' or 'driver'
+  String _selectedRole = 'passenger';
   bool _isPhoneMode = false;
   bool _isSignUp = false;
   bool _obscurePassword = true;
@@ -114,33 +113,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
   String? _verificationId;
   bool _otpSent = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadSavedCredentials();
-  }
-
-  Future<void> _loadSavedCredentials() async {
-    final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _emailController.text = prefs.getString('saved_email') ?? '';
-      _passwordController.text = prefs.getString('saved_password') ?? '';
-      _selectedRole = prefs.getString('saved_role') ?? 'passenger';
-    });
-  }
-
-  Future<void> _saveCredentials() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_rememberMe) {
-      await prefs.setString('saved_email', _emailController.text.trim());
-      await prefs.setString('saved_password', _passwordController.text);
-      await prefs.setString('saved_role', _selectedRole);
-    } else {
-      await prefs.remove('saved_email');
-      await prefs.remove('saved_password');
-    }
-  }
 
   void _showMessage(String msg, {bool isError = false}) {
     if (!mounted) return;
@@ -199,7 +171,6 @@ class _AuthScreenState extends State<AuthScreen> {
         );
         await _saveUserProfile(cred.user!);
       }
-      await _saveCredentials();
     } on FirebaseAuthException catch (e) {
       _showMessage(e.message ?? 'Authentication failed.', isError: true);
     } finally {
@@ -332,7 +303,6 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 24),
 
-              // Role Selector
               Row(
                 children: [
                   Expanded(
@@ -398,7 +368,6 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 18),
 
-              // Email vs Phone OTP Toggle
               Container(
                 decoration: BoxDecoration(
                   color: Colors.grey.shade200,
@@ -673,7 +642,7 @@ class PassengerHomeScreen extends StatefulWidget {
 
 class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   final MapController _mapController = MapController();
-  LatLng _currentLocation = const LatLng(28.6333, 69.1833); // Sui, Balochistan default
+  LatLng _currentLocation = const LatLng(28.6333, 69.1833);
   final _pickupController = TextEditingController();
   final _dropController = TextEditingController();
   final _fareController = TextEditingController();
@@ -683,8 +652,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   Timer? _ringTimer;
   int _mapStyleIndex = 0;
 
-  // Modern Map Tile Styles (Carto Voyager, Carto Dark, Esri Satellite)
-  final List> _mapStyles = [
+  var _mapStyles = [
     {
       'name': 'Modern Street',
       'url': 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
@@ -721,7 +689,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
         final pos = await Geolocator.getCurrentPosition(
           locationSettings: AndroidSettings(
             accuracy: LocationAccuracy.high,
-            forceLocationManager: true, // Works offline via satellite GPS
+            forceLocationManager: true,
           ),
         );
         if (mounted) {
@@ -864,7 +832,6 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
       ),
       body: Stack(
         children: [
-          // Upgraded Map
           FlutterMap(
             mapController: _mapController,
             options: MapOptions(
@@ -900,7 +867,6 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
             ],
           ),
 
-          // Map Style Switcher & Recenter GPS Buttons
           Positioned(
             top: 14,
             right: 14,
@@ -933,7 +899,6 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
             ),
           ),
 
-          // Bottom Ride Card
           Align(
             alignment: Alignment.bottomCenter,
             child: Container(
@@ -1085,11 +1050,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   final MapController _mapController = MapController();
   LatLng _driverLocation = const LatLng(28.6350, 69.1850);
   LatLng? _passengerPickupLocation;
-  List<LatLng> _routePoints = [];
+  var _routePoints = <LatLng>[];
   String? _acceptedRideId;
   int _mapStyleIndex = 0;
 
-  final List> _mapStyles = [
+  var _mapStyles = [
     {
       'name': 'Modern Street',
       'url': 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
@@ -1133,11 +1098,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     } catch (_) {}
   }
 
-  // Draw driving route line from Driver to Passenger Pickup using free OSRM API
   Future<void> _fetchPickupRoute(LatLng destination) async {
     setState(() {
       _passengerPickupLocation = destination;
-      _routePoints = [_driverLocation, destination]; // Immediate straight line fallback
+      _routePoints = [_driverLocation, destination];
     });
 
     try {
@@ -1216,7 +1180,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       ),
       body: Column(
         children: [
-          // Live Map with Route Line to Pickup
           Expanded(
             flex: 5,
             child: FlutterMap(
@@ -1263,7 +1226,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ),
           ),
 
-          // Incoming Ride Requests or Active Pickup Card
           Expanded(
             flex: 4,
             child: Container(
