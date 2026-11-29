@@ -44,6 +44,7 @@ class _BugtiCabHomeState extends State<BugtiCabHome> {
   final List<String> currencies = ['PKR', 'USD', 'AED', 'GBP', 'EUR'];
 
   final List> driverOffers = [
+
     {
       'name': 'Kamran Khan',
       'car': 'Toyota Corolla GLi • White',
@@ -71,6 +72,7 @@ class _BugtiCabHomeState extends State<BugtiCabHome> {
   ];
 
   final List> liveRequests = [
+
     {
       'passenger': 'Zeeshan Ali',
       'pickup': 'Central City Plaza',
