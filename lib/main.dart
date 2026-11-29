@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -28,8 +30,8 @@ class BugtiCabApp extends StatelessWidget {
       title: 'BugtiCab',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        primarySwatch: Colors.amber,
-        scaffoldBackgroundColor: const Color(0xFFF8F9FA),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFFFB300)),
+        scaffoldBackgroundColor: const Color(0xFFF7F8FA),
         useMaterial3: true,
       ),
       home: const AuthScreen(),
@@ -37,9 +39,63 @@ class BugtiCabApp extends StatelessWidget {
   }
 }
 
-// ==========================================
-// 1. AUTH SCREEN (SIGN IN / SIGN UP / RECOVERY)
-// ==========================================
+// =========================================================
+// CLEAN MULTI-COLOR GOOGLE 'G' LOGO
+// =========================================================
+class GoogleLogoIcon extends StatelessWidget {
+  final double size;
+  const GoogleLogoIcon({super.key, this.size = 24});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size(size, size),
+      painter: _GoogleLogoPainter(),
+    );
+  }
+}
+
+class _GoogleLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    final double stroke = w * 0.18;
+    final Rect rect = Rect.fromLTWH(stroke / 2, stroke / 2, w - stroke, h - stroke);
+
+    final Paint paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.butt;
+
+    paint.color = const Color(0xFFEA4335);
+    canvas.drawArc(rect, -2.4, 1.9, false, paint);
+
+    paint.color = const Color(0xFFFBBC05);
+    canvas.drawArc(rect, 2.5, 1.4, false, paint);
+
+    paint.color = const Color(0xFF34A853);
+    canvas.drawArc(rect, 0.7, 1.8, false, paint);
+
+    paint.color = const Color(0xFF4285F4);
+    canvas.drawArc(rect, -0.5, 1.2, false, paint);
+
+    final Paint barPaint = Paint()
+      ..color = const Color(0xFF4285F4)
+      ..style = PaintingStyle.fill;
+    canvas.drawRect(
+      Rect.fromLTWH(w * 0.5, h * 0.42, w * 0.46, stroke),
+      barPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// =========================================================
+// 1. AUTH SCREEN (EMAIL/PASS + PHONE OTP + GMAIL LOGIN)
+// =========================================================
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
 
@@ -48,109 +104,200 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  bool isLogin = true;
+  String authMethod = 'email'; // 'email' or 'phone'
+  bool isSignUp = false;
+  bool rememberMe = true;
+  bool obscurePassword = true;
   String selectedRole = 'Sawari'; // 'Sawari' or 'Driver'
-  final _nameController = TextEditingController();
-  final _phoneController = TextEditingController();
-  final _passwordController = TextEditingController();
   bool isLoading = false;
 
-  Future<void> _submitAuth() async {
-    final phone = _phoneController.text.trim();
+  final _nameController = TextEditingController();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+
+  final _phoneController = TextEditingController();
+  final _otpController = TextEditingController();
+  String? _verificationId;
+  bool _otpSent = false;
+
+  void _showMsg(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _goToHome(String name, String contact) async {
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HomeMapScreen(
+          userName: name,
+          userContact: contact,
+          role: selectedRole,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleEmailAuth() async {
+    final email = _emailController.text.trim();
     final password = _passwordController.text.trim();
     final name = _nameController.text.trim();
 
-    if (phone.isEmpty || password.isEmpty || (!isLogin && name.isEmpty)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Tamam khane pur karein!')),
-      );
+    if (email.isEmpty || password.isEmpty || (isSignUp && name.isEmpty)) {
+      _showMsg('Tamam khane pur karein!');
       return;
     }
 
     setState(() => isLoading = true);
-
     try {
-      final usersRef = FirebaseFirestore.instance.collection('users');
-      if (isLogin) {
-        final doc = await usersRef.doc(phone).get();
-        if (doc.exists && doc.data()?['password'] == password) {
-          if (!mounted) return;
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(
-              builder: (_) => HomeMapScreen(
-                userName: doc.data()?['name'] ?? 'User',
-                userPhone: phone,
-                role: doc.data()?['role'] ?? 'Sawari',
-              ),
-            ),
-          );
-        } else {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Phone number ya password ghalat hai!')),
-          );
-        }
-      } else {
-        await usersRef.doc(phone).set({
+      if (isSignUp) {
+        final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
+        await cred.user?.updateDisplayName(name);
+        await FirebaseFirestore.instance.collection('users').doc(cred.user!.uid).set({
           'name': name,
-          'phone': phone,
-          'password': password,
+          'email': email,
           'role': selectedRole,
           'createdAt': FieldValue.serverTimestamp(),
         });
-        if (!mounted) return;
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => HomeMapScreen(
-              userName: name,
-              userPhone: phone,
-              role: selectedRole,
-            ),
-          ),
+        await _goToHome(name, email);
+      } else {
+        final cred = await FirebaseAuth.instance.signInWithEmailAndPassword(
+          email: email,
+          password: password,
         );
+        final doc = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(cred.user!.uid)
+            .get();
+        final savedName = doc.data()?['name'] ?? cred.user?.displayName ?? 'User';
+        final savedRole = doc.data()?['role'] ?? selectedRole;
+        selectedRole = savedRole;
+        await _goToHome(savedName, email);
       }
+    } on FirebaseAuthException catch (e) {
+      _showMsg(e.message ?? 'Email/Password error!');
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Internet/Firebase masla: $e')),
-      );
+      _showMsg('Error: $e');
     } finally {
       if (mounted) setState(() => isLoading = false);
     }
   }
 
-  void _recoverPassword() {
-    final phone = _phoneController.text.trim();
-    if (phone.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pehle apna phone number likhein!')),
-      );
+  Future<void> _handleForgotPassword() async {
+    final email = _emailController.text.trim();
+    if (email.isEmpty) {
+      _showMsg('Pehle apna Email likhein phir Forgot Password dabayein!');
       return;
     }
-    FirebaseFirestore.instance.collection('users').doc(phone).get().then((doc) {
-      if (!mounted) return;
-      if (doc.exists) {
-        showDialog(
-          context: context,
-          builder: (_) => AlertDialog(
-            title: const Text('Password Recovery'),
-            content: Text('Aapka password hai: ${doc.data()?['password']}'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Theek hai'),
-              ),
-            ],
-          ),
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      _showMsg('Password reset link aapke Gmail/Email par bhej diya gaya hai!');
+    } catch (e) {
+      _showMsg('Reset error: $e');
+    }
+  }
+
+  Future<void> _sendPhoneOtp() async {
+    String phone = _phoneController.text.trim();
+    if (phone.isEmpty) {
+      _showMsg('Mobile number likhein (jaise 03331234567)');
+      return;
+    }
+    if (phone.startsWith('0')) {
+      phone = '+92${phone.substring(1)}';
+    } else if (!phone.startsWith('+')) {
+      phone = '+92$phone';
+    }
+
+    setState(() => isLoading = true);
+    await FirebaseAuth.instance.verifyPhoneNumber(
+      phoneNumber: phone,
+      verificationCompleted: (PhoneAuthCredential credential) async {
+        final res = await FirebaseAuth.instance.signInWithCredential(credential);
+        await _goToHome(
+          _nameController.text.isNotEmpty ? _nameController.text.trim() : 'BugtiCab User',
+          res.user?.phoneNumber ?? phone,
         );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Yeh phone number registered nahi hai.')),
-        );
+      },
+      verificationFailed: (FirebaseAuthException e) {
+        setState(() => isLoading = false);
+        _showMsg('OTP Failed: ${e.message}');
+      },
+      codeSent: (String verId, int? resendToken) {
+        setState(() {
+          _verificationId = verId;
+          _otpSent = true;
+          isLoading = false;
+        });
+        _showMsg('OTP code aapke number $phone par bhej diya gaya hai!');
+      },
+      codeAutoRetrievalTimeout: (String verId) {
+        _verificationId = verId;
+      },
+    );
+  }
+
+  Future<void> _verifyOtpCode() async {
+    final code = _otpController.text.trim();
+    if (_verificationId == null || code.length < 6) {
+      _showMsg('6-hindson ka OTP code likhein!');
+      return;
+    }
+    setState(() => isLoading = true);
+    try {
+      final credential = PhoneAuthProvider.credential(
+        verificationId: _verificationId!,
+        smsCode: code,
+      );
+      final res = await FirebaseAuth.instance.signInWithCredential(credential);
+      final userName = _nameController.text.trim().isNotEmpty
+          ? _nameController.text.trim()
+          : 'BugtiCab User';
+      await FirebaseFirestore.instance.collection('users').doc(res.user!.uid).set({
+        'name': userName,
+        'phone': res.user?.phoneNumber ?? _phoneController.text.trim(),
+        'role': selectedRole,
+      }, SetOptions(merge: true));
+      await _goToHome(userName, res.user?.phoneNumber ?? _phoneController.text.trim());
+    } catch (e) {
+      _showMsg('Ghalat OTP code!');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    setState(() => isLoading = true);
+    try {
+      final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
+      if (googleUser == null) {
+        setState(() => isLoading = false);
+        return;
       }
-    });
+      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
+      final OAuthCredential credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+      final UserCredential userCred =
+          await FirebaseAuth.instance.signInWithCredential(credential);
+
+      await FirebaseFirestore.instance.collection('users').doc(userCred.user!.uid).set({
+        'name': googleUser.displayName ?? 'Gmail User',
+        'email': googleUser.email,
+        'role': selectedRole,
+      }, SetOptions(merge: true));
+
+      await _goToHome(googleUser.displayName ?? 'Gmail User', googleUser.email);
+    } catch (e) {
+      _showMsg('Google Sign-In error: $e');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
   }
 
   @override
@@ -158,106 +305,278 @@ class _AuthScreenState extends State<AuthScreen> {
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: 30),
-              const Icon(Icons.local_taxi, size: 72, color: Colors.amber),
+              const SizedBox(height: 12),
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFB300),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Icon(Icons.local_taxi, size: 48, color: Colors.black),
+                ),
+              ),
               const SizedBox(height: 12),
               const Text(
                 'BugtiCab',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+                style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
               ),
               const Text(
-                'Apni Sawari, Apna Kiraya',
+                'Apni Sawari • Apna Kiraya (PKR)',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey),
+                style: TextStyle(color: Colors.black54, fontSize: 13),
               ),
-              const SizedBox(height: 30),
-              if (!isLogin) ...[
-                Row(
+              const SizedBox(height: 18),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Center(
+                        child: Text('Sawari (Passenger)', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                      selected: selectedRole == 'Sawari',
+                      selectedColor: const Color(0xFFFFB300),
+                      onSelected: (_) => setState(() => selectedRole = 'Sawari'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Center(
+                        child: Text('Taxi Driver', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                      selected: selectedRole == 'Driver',
+                      selectedColor: const Color(0xFFFFB300),
+                      onSelected: (_) => setState(() => selectedRole = 'Driver'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              Container(
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade200,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
                   children: [
                     Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('Sawari')),
-                        selected: selectedRole == 'Sawari',
-                        selectedColor: Colors.amber,
-                        onSelected: (_) => setState(() => selectedRole = 'Sawari'),
+                      child: GestureDetector(
+                        onTap: () => setState(() => authMethod = 'email'),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            color: authMethod == 'email' ? Colors.black : Colors.transparent,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            'Email & Password',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: authMethod == 'email' ? Colors.white : Colors.black87,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 12),
                     Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('Driver')),
-                        selected: selectedRole == 'Driver',
-                        selectedColor: Colors.amber,
-                        onSelected: (_) => setState(() => selectedRole = 'Driver'),
+                      child: GestureDetector(
+                        onTap: () => setState(() => authMethod = 'phone'),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            color: authMethod == 'phone' ? Colors.black : Colors.transparent,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            'Phone OTP',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: authMethod == 'phone' ? Colors.white : Colors.black87,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+              ),
+              const SizedBox(height: 18),
+
+              if (authMethod == 'email') ...[
+                if (isSignUp) ...[
+                  TextField(
+                    controller: _nameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Poora Naam',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.person),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                TextField(
+                  controller: _emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'Email / Gmail Address',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.email_outlined),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _passwordController,
+                  obscureText: obscurePassword,
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscurePassword ? Icons.visibility_off : Icons.visibility),
+                      onPressed: () => setState(() => obscurePassword = !obscurePassword),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Checkbox(
+                          value: rememberMe,
+                          activeColor: const Color(0xFFFFB300),
+                          onChanged: (v) => setState(() => rememberMe = v ?? true),
+                        ),
+                        const Text('Remember me', style: TextStyle(fontSize: 13)),
+                      ],
+                    ),
+                    TextButton(
+                      onPressed: _handleForgotPassword,
+                      child: const Text('Forgot Password?', style: TextStyle(fontSize: 13)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFFB300),
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: isLoading ? null : _handleEmailAuth,
+                  child: isLoading
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                        )
+                      : Text(
+                          isSignUp ? 'Sign Up (Naya Account)' : 'Sign In',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => isSignUp = !isSignUp),
+                  child: Text(
+                    isSignUp
+                        ? 'Pehle se account hai? Sign In karein'
+                        : 'Naya account banana hai? Sign Up karein',
+                  ),
+                ),
+              ],
+
+              if (authMethod == 'phone') ...[
                 TextField(
                   controller: _nameController,
                   decoration: const InputDecoration(
-                    labelText: 'Poora Naam',
+                    labelText: 'Aapka Naam (Optional)',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.person),
                   ),
                 ),
-                const SizedBox(height: 16),
-              ],
-              TextField(
-                controller: _phoneController,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                  labelText: 'Mobile Number (03xx...)',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.phone),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passwordController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Password',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.lock),
-                ),
-              ),
-              if (isLogin)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: _recoverPassword,
-                    child: const Text('Password bhool gaye?'),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _phoneController,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'Mobile Number (03xx-xxxxxxx)',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.phone_android),
                   ),
                 ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.amber,
-                  foregroundColor: Colors.black,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
+                if (_otpSent) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _otpController,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: '6-Digit SMS OTP Code',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.sms),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFFB300),
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: isLoading ? null : (_otpSent ? _verifyOtpCode : _sendPhoneOtp),
+                  child: isLoading
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                        )
+                      : Text(
+                          _otpSent ? 'Verify OTP & Enter' : 'Send Phone OTP',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
                 ),
-                onPressed: isLoading ? null : _submitAuth,
-                child: isLoading
-                    ? const CircularProgressIndicator(color: Colors.black)
-                    : Text(
-                        isLogin ? 'Sign In' : 'Account Banayein',
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                      ),
+              ],
+
+              const SizedBox(height: 14),
+              const Row(
+                children: [
+                  Expanded(child: Divider()),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: Text('YA PHIR', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                  ),
+                  Expanded(child: Divider()),
+                ],
               ),
-              TextButton(
-                onPressed: () => setState(() => isLogin = !isLogin),
-                child: Text(
-                  isLogin
-                      ? 'Naya account banana hai? Sign Up karein'
-                      : 'Pehle se account hai? Sign In karein',
+              const SizedBox(height: 14),
+
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black87,
+                  side: BorderSide(color: Colors.grey.shade300, width: 1.5),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
+                icon: const GoogleLogoIcon(size: 22),
+                label: const Text(
+                  'Continue with Google / Gmail',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+                onPressed: isLoading ? null : _handleGoogleSignIn,
               ),
             ],
           ),
@@ -267,18 +586,18 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 }
 
-// ==========================================
-// 2. HOME MAP SCREEN (OFFLINE GPS + LIVE RIDES)
-// ==========================================
+// =========================================================
+// 2. HOME MAP SCREEN (OFFLINE SATELLITE GPS + FARE BARGAIN)
+// =========================================================
 class HomeMapScreen extends StatefulWidget {
   final String userName;
-  final String userPhone;
+  final String userContact;
   final String role;
 
   const HomeMapScreen({
     super.key,
     required this.userName,
-    required this.userPhone,
+    required this.userContact,
     required this.role,
   });
 
@@ -288,8 +607,7 @@ class HomeMapScreen extends StatefulWidget {
 
 class _HomeMapScreenState extends State<HomeMapScreen> {
   final MapController _mapController = MapController();
-  // Default location: Sui, Balochistan
-  LatLng _currentPosition = const LatLng(28.6453, 69.1836);
+  LatLng _currentPosition = const LatLng(28.6453, 69.1836); // Sui, Balochistan
   bool _gpsLocked = false;
   StreamSubscription<Position>? _positionStream;
 
@@ -304,7 +622,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
   @override
   void initState() {
     super.initState();
-    _startOfflineCapableGPS();
+    _startOfflineSatelliteGPS();
   }
 
   @override
@@ -313,8 +631,10 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     super.dispose();
   }
 
-  // OFFLINE SATELLITE GPS TRACKER
-  Future<void> _startOfflineCapableGPS() async {
+  Future<void> _startOfflineSatelliteGPS() async {
+    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) return;
+
     LocationPermission permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
@@ -324,10 +644,9 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
       return;
     }
 
-    // Direct hardware satellite GPS settings (works without internet)
     final LocationSettings locationSettings = AndroidSettings(
       accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 5,
+      distanceFilter: 3,
       forceLocationManager: true,
     );
 
@@ -339,9 +658,8 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
         _currentPosition = LatLng(pos.latitude, pos.longitude);
         _gpsLocked = true;
       });
-      _mapController.move(_currentPosition, 15.5);
+      _mapController.move(_currentPosition, 16.0);
 
-      // Agar Driver ki ride chal rahi hai toh location sync karein (offline hone par crash nahi hoga)
       if (widget.role == 'Driver' && _activeRideId != null) {
         FirebaseFirestore.instance.collection('rides').doc(_activeRideId).update({
           'driverLat': pos.latitude,
@@ -351,7 +669,6 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     });
   }
 
-  // OSRM Route Line Generator (Driver -> Passenger Pickup)
   Future<void> _fetchRoute(LatLng start, LatLng end) async {
     try {
       final url = Uri.parse(
@@ -368,14 +685,12 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
         });
       }
     } catch (_) {
-      // Offline hone par seedhi line dikha dega
       setState(() {
         _routePoints = [start, end];
       });
     }
   }
 
-  // Ringing & Vibration Alert for Passenger
   Future<void> _triggerRingAlert() async {
     for (int i = 0; i < 4; i++) {
       await HapticFeedback.vibrate();
@@ -384,20 +699,19 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     }
   }
 
-  // Sawari: Book Ride
   Future<void> _requestRide() async {
     if (_pickupController.text.isEmpty ||
         _dropController.text.isEmpty ||
         _fareController.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pickup, Drop aur Kiraya (PKR) likhein!')),
+        const SnackBar(content: Text('Pickup, Drop aur apna Kiraya (PKR) likhein!')),
       );
       return;
     }
 
     final docRef = await FirebaseFirestore.instance.collection('rides').add({
       'passengerName': widget.userName,
-      'passengerPhone': widget.userPhone,
+      'passengerContact': widget.userContact,
       'pickup': _pickupController.text.trim(),
       'drop': _dropController.text.trim(),
       'fare': _fareController.text.trim(),
@@ -413,15 +727,19 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     });
   }
 
-  // Driver: Accept Ride
-  Future<void> _acceptRide(String rideId, double pLat, double pLng) async {
-    await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
+  Future<void> _acceptRide(String rideId, double pLat, double pLng, {String? customFare}) async {
+    final updateData = <String, dynamic>{
       'status': 'accepted',
       'driverName': widget.userName,
-      'driverPhone': widget.userPhone,
+      'driverContact': widget.userContact,
       'driverLat': _currentPosition.latitude,
       'driverLng': _currentPosition.longitude,
-    });
+    };
+    if (customFare != null && customFare.isNotEmpty) {
+      updateData['fare'] = customFare;
+    }
+
+    await FirebaseFirestore.instance.collection('rides').doc(rideId).update(updateData);
 
     setState(() {
       _activeRideId = rideId;
@@ -430,24 +748,60 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     await _fetchRoute(_currentPosition, LatLng(pLat, pLng));
   }
 
+  void _showCounterOfferDialog(String rideId, String currentFare, double pLat, double pLng) {
+    final counterController = TextEditingController(text: currentFare);
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Naya Kiraya Offer Karein (PKR)'),
+        content: TextField(
+          controller: counterController,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Driver Offer (PKR)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFFB300)),
+            onPressed: () {
+              Navigator.pop(context);
+              _acceptRide(rideId, pLat, pLng, customFare: counterController.text.trim());
+            },
+            child: const Text('Send Offer & Accept', style: TextStyle(color: Colors.black)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.amber,
-        title: Text('BugtiCab (${widget.role})'),
+        backgroundColor: const Color(0xFFFFB300),
+        title: Text(
+          'BugtiCab • ${widget.role}',
+          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black),
+        ),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: const EdgeInsets.only(right: 10),
             child: Chip(
+              backgroundColor: Colors.white,
               avatar: Icon(
-                Icons.gps_fixed,
+                Icons.satellite_alt,
                 size: 16,
                 color: _gpsLocked ? Colors.green : Colors.orange,
               ),
               label: Text(
-                _gpsLocked ? 'GPS Active' : 'Searching GPS...',
-                style: const TextStyle(fontSize: 12),
+                _gpsLocked ? 'Offline GPS On' : 'Locating...',
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
               ),
             ),
           ),
@@ -455,12 +809,11 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
       ),
       body: Stack(
         children: [
-          // LIVE + OFFLINE CACHED OPENSTREETMAP
           FlutterMap(
             mapController: _mapController,
             options: MapOptions(
               initialCenter: _currentPosition,
-              initialZoom: 15.0,
+              initialZoom: 15.5,
             ),
             children: [
               TileLayer(
@@ -473,7 +826,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
                     Polyline(
                       points: _routePoints,
                       strokeWidth: 5.0,
-                      color: Colors.blue,
+                      color: Colors.blueAccent,
                     ),
                   ],
                 ),
@@ -486,7 +839,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
                     child: const Icon(
                       Icons.my_location,
                       color: Colors.blue,
-                      size: 36,
+                      size: 38,
                     ),
                   ),
                 ],
@@ -494,15 +847,24 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
             ],
           ),
 
-          // BOTTOM PANEL (SAWARI vs DRIVER)
+          Positioned(
+            top: 14,
+            right: 14,
+            child: FloatingActionButton.small(
+              backgroundColor: Colors.white,
+              onPressed: () => _mapController.move(_currentPosition, 16.0),
+              child: const Icon(Icons.gps_fixed, color: Colors.black),
+            ),
+          ),
+
           Align(
             alignment: Alignment.bottomCenter,
             child: Container(
               padding: const EdgeInsets.all(16),
               decoration: const BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-                boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 10)],
+                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+                boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 12)],
               ),
               child: widget.role == 'Sawari'
                   ? _buildPassengerPanel()
@@ -524,7 +886,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
         builder: (context, snapshot) {
           if (!snapshot.hasData) return const CircularProgressIndicator();
           final data = snapshot.data!.data() as Map<String, dynamic>?;
-          if (data == null) return const Text('Ride khatam ho gayi.');
+          if (data == null) return const Text('Ride mukammal ya cancel ho gayi.');
 
           final status = data['status'];
           if (status == 'accepted' && !_hasAlertedPassenger) {
@@ -537,9 +899,10 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
             children: [
               Text(
                 status == 'pending'
-                    ? 'Driver dhoonda ja raha hai... (PKR ${data['fare']})'
-                    : 'Driver Aa Raha Hai! (${data['driverName']} - ${data['driverPhone']})',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ? 'Aapki Offer: PKR ${data['fare']} • Driver ka intezar...'
+                    : 'Driver Aa Raha Hai! (${data['driverName']}) • Kiraya: PKR ${data['fare']}',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 10),
               ElevatedButton(
@@ -568,7 +931,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
         TextField(
           controller: _pickupController,
           decoration: const InputDecoration(
-            hintText: 'Kahan se uthana hai? (Pickup)',
+            hintText: 'Pickup Jagah (e.g. Sui Bazaar)',
             prefixIcon: Icon(Icons.trip_origin, color: Colors.green),
             isDense: true,
           ),
@@ -577,7 +940,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
         TextField(
           controller: _dropController,
           decoration: const InputDecoration(
-            hintText: 'Kahan jana hai? (Drop)',
+            hintText: 'Drop Jagah (e.g. Dera Bugti)',
             prefixIcon: Icon(Icons.location_on, color: Colors.red),
             isDense: true,
           ),
@@ -587,8 +950,8 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
           controller: _fareController,
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(
-            hintText: 'Apna Kiraya likhein (PKR)',
-            prefixIcon: Icon(Icons.payments, color: Colors.amber),
+            hintText: 'Apni Marzi ka Kiraya (PKR)',
+            prefixIcon: Icon(Icons.payments, color: Color(0xFFFFB300)),
             isDense: true,
           ),
         ),
@@ -597,12 +960,15 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
           width: double.infinity,
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.amber,
+              backgroundColor: const Color(0xFFFFB300),
               foregroundColor: Colors.black,
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
             onPressed: _requestRide,
-            child: const Text('Sawari Book Karein', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Sawari Request Bhejein',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
           ),
         ),
       ],
@@ -611,7 +977,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
 
   Widget _buildDriverPanel() {
     return SizedBox(
-      height: 210,
+      height: 220,
       child: StreamBuilder<QuerySnapshot>(
         stream: FirebaseFirestore.instance
             .collection('rides')
@@ -621,7 +987,7 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
           if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
           final rides = snapshot.data!.docs;
           if (rides.isEmpty) {
-            return const Center(child: Text('Abhi koi nayi sawari nahi hai...'));
+            return const Center(child: Text('Abhi koi nayi sawari maujood nahi hai...'));
           }
 
           return ListView.builder(
@@ -629,18 +995,45 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
             itemBuilder: (context, index) {
               final ride = rides[index];
               final data = ride.data() as Map<String, dynamic>;
+              final pLat = (data['pickupLat'] as num).toDouble();
+              final pLng = (data['pickupLng'] as num).toDouble();
+
               return Card(
-                child: ListTile(
-                  title: Text('${data['pickup']} ➔ ${data['drop']}'),
-                  subtitle: Text('${data['passengerName']} • PKR ${data['fare']}'),
-                  trailing: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                    onPressed: () => _acceptRide(
-                      ride.id,
-                      (data['pickupLat'] as num).toDouble(),
-                      (data['pickupLng'] as num).toDouble(),
-                    ),
-                    child: const Text('Accept', style: TextStyle(color: Colors.white)),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${data['pickup']} ➔ ${data['drop']}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      Text('${data['passengerName']} • Offer: PKR ${data['fare']}'),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                              onPressed: () => _acceptRide(ride.id, pLat, pLng),
+                              child: const Text('Accept', style: TextStyle(color: Colors.white)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => _showCounterOfferDialog(
+                                ride.id,
+                                data['fare'].toString(),
+                                pLat,
+                                pLng,
+                              ),
+                              child: const Text('Counter Offer'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               );
