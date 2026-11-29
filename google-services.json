@@ -27,9 +27,3 @@
   ],
   "configuration_version": "1"
 }
-```[span_0](start_span)[span_0](end_span)
-
-Ab yeh 3 aasan kaam karein:
-1. Upar diye gaye box ko **Copy** karein.
-2. GitHub par **`bugticab-flutter`** kholein > **`...`** > **`+ Create new file`** par tap karein.
-3. File ka naam **`google-services.json`** likhein, neeche text **Paste** karein aur **Commit changes** daba dein.
