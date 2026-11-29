@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -21,10 +23,17 @@ class BugtiCabApp extends StatelessWidget {
       title: 'BugtiCab',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF0F131A),
+        scaffoldBackgroundColor: const Color(0xFF121212),
+        primaryColor: const Color(0xFFFFC107),
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFFFFC107),
           secondary: Color(0xFFFFC107),
+          surface: Color(0xFF1E1E1E),
+        ),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF1E1E1E),
+          foregroundColor: Color(0xFFFFC107),
+          elevation: 0,
         ),
       ),
       home: const AuthGate(),
@@ -32,506 +41,140 @@ class BugtiCabApp extends StatelessWidget {
   }
 }
 
-class AuthGate extends StatefulWidget {
+class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
 
   @override
-  State<AuthGate> createState() => _AuthGateState();
-}
-
-class _AuthGateState extends State<AuthGate> {
-  Map<String, String>? savedUser;
-  bool loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    checkSavedLogin();
-  }
-
-  Future<void> checkSavedLogin() async {
-    final prefs = await SharedPreferences.getInstance();
-    final remember = prefs.getBool('rememberMe') ?? false;
-    final phone = prefs.getString('userPhone');
-    if (remember && phone != null && phone.isNotEmpty) {
-      setState(() {
-        savedUser = {
-          'name': prefs.getString('userName') ?? 'User',
-          'phone': phone,
-          'role': prefs.getString('userRole') ?? 'Sawari',
-          'vehicle': prefs.getString('userVehicle') ?? '',
-        };
-      });
-    }
-    setState(() => loading = false);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    if (loading) {
-      return const Scaffold(
-        body: Center(
-          child: CircularProgressIndicator(color: Color(0xFFFFC107)),
-        ),
-      );
-    }
-    if (savedUser != null) {
-      return HomeScreen(user: savedUser!);
-    }
-    return const AuthScreen();
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(
+              child: CircularProgressIndicator(color: Color(0xFFFFC107)),
+            ),
+          );
+        }
+        if (snapshot.hasData && snapshot.data != null) {
+          return HomeScreen(user: snapshot.data!);
+        }
+        return const LoginScreen();
+      },
+    );
   }
 }
 
-class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key});
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
 
   @override
-  State<AuthScreen> createState() => _AuthScreenState();
+  State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _AuthScreenState extends State<AuthScreen> {
-  bool isLogin = true;
-  bool rememberMe = true;
-  bool hidePassword = true;
-  bool isSubmitting = false;
-  String selectedRole = 'Sawari';
+class _LoginScreenState extends State<LoginScreen> {
+  bool _loading = false;
 
-  final TextEditingController nameCtrl = TextEditingController();
-  final TextEditingController phoneCtrl = TextEditingController();
-  final TextEditingController passCtrl = TextEditingController();
-  final TextEditingController vehicleCtrl = TextEditingController();
-
-  final CollectionReference usersRef =
-      FirebaseFirestore.instance.collection('users');
-
-  @override
-  void initState() {
-    super.initState();
-    loadRememberedCredentials();
-  }
-
-  Future<void> loadRememberedCredentials() async {
-    final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      phoneCtrl.text = prefs.getString('savedPhone') ?? '';
-      passCtrl.text = prefs.getString('savedPass') ?? '';
-      rememberMe = prefs.getBool('rememberMe') ?? true;
-    });
-  }
-
-  Future<void> handleAuth() async {
-    final phone = phoneCtrl.text.trim();
-    final pass = passCtrl.text.trim();
-
-    if (phone.isEmpty || pass.isEmpty) {
-      showMsg('Phone number aur password darj karein');
-      return;
-    }
-
-    setState(() => isSubmitting = true);
-
+  Future<void> _signInWithGoogle() async {
+    setState(() => _loading = true);
     try {
-      final doc = await usersRef.doc(phone).get();
-
-      if (isLogin) {
-        if (!doc.exists) {
-          showMsg('Yeh number register nahi hai, pehle Sign Up karein');
-          setState(() => isSubmitting = false);
-          return;
-        }
-        final data = doc.data() as Map<String, dynamic>;
-        if (data['password'] != pass) {
-          showMsg('Password ghalat hai! Dobara koshish karein ya Forgot dabayein');
-          setState(() => isSubmitting = false);
-          return;
-        }
-        await saveAndEnter({
-          'name': data['name'] ?? 'User',
-          'phone': phone,
-          'role': data['role'] ?? 'Sawari',
-          'vehicle': data['vehicle'] ?? '',
-        }, pass);
-      } else {
-        if (nameCtrl.text.trim().isEmpty) {
-          showMsg('Apna poora naam likhein');
-          setState(() => isSubmitting = false);
-          return;
-        }
-        if (doc.exists) {
-          showMsg('Yeh number pehle se register hai, Sign In karein');
-          setState(() => isSubmitting = false);
-          return;
-        }
-        final userData = {
-          'name': nameCtrl.text.trim(),
-          'phone': phone,
-          'password': pass,
-          'role': selectedRole,
-          'vehicle': selectedRole == 'Driver' ? vehicleCtrl.text.trim() : '',
-          'createdAt': FieldValue.serverTimestamp(),
-        };
-        await usersRef.doc(phone).set(userData);
-        await saveAndEnter({
-          'name': nameCtrl.text.trim(),
-          'phone': phone,
-          'role': selectedRole,
-          'vehicle': selectedRole == 'Driver' ? vehicleCtrl.text.trim() : '',
-        }, pass);
-      }
+      await FirebaseAuth.instance.signInWithProvider(GoogleAuthProvider());
     } catch (e) {
-      showMsg('Firebase error: Internet ya Firestore Rules check karein');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sign-in failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-
-    if (mounted) setState(() => isSubmitting = false);
-  }
-
-  Future<void> saveAndEnter(Map<String, String> user, String pass) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('rememberMe', rememberMe);
-    if (rememberMe) {
-      await prefs.setString('savedPhone', user['phone']!);
-      await prefs.setString('savedPass', pass);
-      await prefs.setString('userName', user['name']!);
-      await prefs.setString('userPhone', user['phone']!);
-      await prefs.setString('userRole', user['role']!);
-      await prefs.setString('userVehicle', user['vehicle'] ?? '');
-    } else {
-      await prefs.remove('savedPhone');
-      await prefs.remove('savedPass');
-    }
-
-    if (mounted) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => HomeScreen(user: user)),
-      );
-    }
-  }
-
-  void showForgotPasswordDialog() {
-    final TextEditingController resetPhoneCtrl =
-        TextEditingController(text: phoneCtrl.text);
-    final TextEditingController newPassCtrl = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF181E29),
-        title: const Text(
-          'Password Reset (Number se)',
-          style: TextStyle(color: Color(0xFFFFC107)),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'Apna registered phone number aur naya password likhein:',
-              style: TextStyle(color: Colors.white70, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: resetPhoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                hintText: 'Phone Number (e.g. 03001234567)',
-                prefixIcon: Icon(Icons.phone, color: Color(0xFFFFC107)),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: newPassCtrl,
-              decoration: const InputDecoration(
-                hintText: 'Naya Password Likhein',
-                prefixIcon: Icon(Icons.lock_reset, color: Color(0xFFFFC107)),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFFC107),
-              foregroundColor: Colors.black,
-            ),
-            onPressed: () async {
-              final rPhone = resetPhoneCtrl.text.trim();
-              final nPass = newPassCtrl.text.trim();
-              if (rPhone.isEmpty || nPass.isEmpty) return;
-              final doc = await usersRef.doc(rPhone).get();
-              if (!doc.exists) {
-                if (ctx.mounted) Navigator.pop(ctx);
-                showMsg('Yeh phone number register nahi hai');
-                return;
-              }
-              await usersRef.doc(rPhone).update({'password': nPass});
-              phoneCtrl.text = rPhone;
-              passCtrl.text = nPass;
-              if (ctx.mounted) Navigator.pop(ctx);
-              showMsg('Password tabdeel ho gaya! Ab Sign In karein');
-            },
-            child: const Text('Reset Password'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void showMsg(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: const Color(0xFFFFC107),
-        content: Text(
-          msg,
-          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
-        ),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            const SizedBox(height: 20),
-            Center(
-              child: Container(
-                padding: const EdgeInsets.all(14),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFC107),
-                  borderRadius: BorderRadius.circular(18),
+                  color: const Color(0xFF1E1E1E),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFFFFC107), width: 2),
                 ),
-                child: const Icon(Icons.local_taxi, color: Colors.black, size: 42),
+                child: const Icon(
+                  Icons.local_taxi_rounded,
+                  size: 72,
+                  color: Color(0xFFFFC107),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            const Center(
-              child: Text(
+              const SizedBox(height: 24),
+              const Text(
                 'BugtiCab',
                 style: TextStyle(
-                  color: Color(0xFFFFC107),
-                  fontSize: 28,
+                  fontSize: 32,
                   fontWeight: FontWeight.bold,
+                  color: Color(0xFFFFC107),
                 ),
               ),
-            ),
-            const Center(
-              child: Text(
-                'Apni Sawari • Apna Kiraya • Live Map',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+              const SizedBox(height: 8),
+              const Text(
+                'Fast, Safe & Direct Ride Booking',
+                style: TextStyle(color: Colors.grey, fontSize: 15),
               ),
-            ),
-            const SizedBox(height: 24),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF181E29),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => isLogin = true),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        decoration: BoxDecoration(
-                          color: isLogin
-                              ? const Color(0xFFFFC107)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Center(
-                          child: Text(
-                            'Sign In',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: isLogin ? Colors.black : Colors.white70,
+              const SizedBox(height: 40),
+              SizedBox(
+                width: double.infinity,
+                height: 54,
+                child: ElevatedButton(
+                  onPressed: _loading ? null : _signInWithGoogle,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black87,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: _loading
+                      ? const CircularProgressIndicator(color: Colors.black)
+                      : Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: 26,
+                              height: 26,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: Colors.redAccent,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Text(
+                                'G',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => isLogin = false),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        decoration: BoxDecoration(
-                          color: !isLogin
-                              ? const Color(0xFFFFC107)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Center(
-                          child: Text(
-                            'Sign Up',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: !isLogin ? Colors.black : Colors.white70,
+                            const SizedBox(width: 12),
+                            const Text(
+                              'Continue with Google',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-            if (!isLogin) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: ChoiceChip(
-                      label: const Center(child: Text('Sawari (Passenger)')),
-                      selected: selectedRole == 'Sawari',
-                      selectedColor: const Color(0xFFFFC107),
-                      labelStyle: TextStyle(
-                        color: selectedRole == 'Sawari'
-                            ? Colors.black
-                            : Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      onSelected: (_) => setState(() => selectedRole = 'Sawari'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ChoiceChip(
-                      label: const Center(child: Text('Taxi / Bike Driver')),
-                      selected: selectedRole == 'Driver',
-                      selectedColor: const Color(0xFFFFC107),
-                      labelStyle: TextStyle(
-                        color: selectedRole == 'Driver'
-                            ? Colors.black
-                            : Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      onSelected: (_) => setState(() => selectedRole = 'Driver'),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              buildField(nameCtrl, 'Poora Naam', Icons.person),
-              const SizedBox(height: 12),
-            ],
-            buildField(
-              phoneCtrl,
-              'Phone Number (e.g. 03001234567)',
-              Icons.phone,
-              type: TextInputType.phone,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: passCtrl,
-              obscureText: hidePassword,
-              decoration: InputDecoration(
-                hintText: 'Password',
-                prefixIcon: const Icon(Icons.lock, color: Color(0xFFFFC107)),
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    hidePassword ? Icons.visibility_off : Icons.visibility,
-                    color: Colors.white54,
-                  ),
-                  onPressed: () => setState(() => hidePassword = !hidePassword),
                 ),
-                filled: true,
-                fillColor: const Color(0xFF181E29),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-            if (!isLogin && selectedRole == 'Driver') ...[
-              const SizedBox(height: 12),
-              buildField(
-                vehicleCtrl,
-                'Gaari / Bike Model aur Number (e.g. Alto LEA-123)',
-                Icons.directions_car,
               ),
             ],
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Checkbox(
-                      value: rememberMe,
-                      activeColor: const Color(0xFFFFC107),
-                      checkColor: Colors.black,
-                      onChanged: (v) => setState(() => rememberMe = v ?? true),
-                    ),
-                    const Text('Remember Password', style: TextStyle(fontSize: 13)),
-                  ],
-                ),
-                if (isLogin)
-                  TextButton(
-                    onPressed: showForgotPasswordDialog,
-                    child: const Text(
-                      'Forgot Password?',
-                      style: TextStyle(
-                        color: Color(0xFFFFC107),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              height: 50,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFFC107),
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: isSubmitting ? null : handleAuth,
-                child: Text(
-                  isSubmitting
-                      ? 'Intezar Karein...'
-                      : (isLogin ? 'Sign In' : 'Create Account'),
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget buildField(
-    TextEditingController ctrl,
-    String hint,
-    IconData icon, {
-    TextInputType type = TextInputType.text,
-  }) {
-    return TextField(
-      controller: ctrl,
-      keyboardType: type,
-      decoration: InputDecoration(
-        hintText: hint,
-        prefixIcon: Icon(icon, color: const Color(0xFFFFC107)),
-        filled: true,
-        fillColor: const Color(0xFF181E29),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
+          ),
         ),
       ),
     );
@@ -539,7 +182,7 @@ class _AuthScreenState extends State<AuthScreen> {
 }
 
 class HomeScreen extends StatefulWidget {
-  final Map<String, String> user;
+  final User user;
   const HomeScreen({super.key, required this.user});
 
   @override
@@ -547,721 +190,800 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  late bool isDriverMode;
-  bool isDriverOnline = true;
-  String currency = 'PKR';
-  bool selectingPickupOnMap = true;
+  bool _isDriver = false;
+  String _phone = '';
+  LatLng _currentLocation = const LatLng(28.6315, 69.1856);
 
-  LatLng currentCenter = const LatLng(28.6499, 69.1815); // Sui / Balochistan default
-  LatLng? pickupLatLng;
-  LatLng? dropoffLatLng;
-  final MapController mapController = MapController();
-
-  final TextEditingController pickupController = TextEditingController();
-  final TextEditingController dropoffController = TextEditingController();
-  final TextEditingController fareController = TextEditingController(text: '300');
-
-  final CollectionReference ridesRef =
-      FirebaseFirestore.instance.collection('rides');
+  final _pickupCtrl = TextEditingController();
+  final _dropoffCtrl = TextEditingController();
+  final _fareCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    isDriverMode = widget.user['role'] == 'Driver';
-    fetchCurrentGPS();
+    _loadPhone();
+    _fetchLocation();
   }
 
-  Future<void> fetchCurrentGPS() async {
-    try {
-      LocationPermission perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.whileInUse ||
-          perm == LocationPermission.always) {
-        final pos = await Geolocator.getCurrentPosition();
-        setState(() {
-          currentCenter = LatLng(pos.latitude, pos.longitude);
-          pickupLatLng = currentCenter;
-          if (pickupController.text.isEmpty) {
-            pickupController.text =
-                'My GPS (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)})';
-          }
-        });
-        mapController.move(currentCenter, 14.5);
-      }
-    } catch (_) {}
-  }
-
-  void adjustFare(int delta) {
-    final current = int.tryParse(fareController.text.trim()) ?? 200;
-    final updated = (current + delta) < 50 ? 50 : (current + delta);
-    setState(() {
-      fareController.text = updated.toString();
-    });
-  }
-
-  Future<void> postRide() async {
-    if (pickupController.text.isEmpty ||
-        dropoffController.text.isEmpty ||
-        fareController.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pickup, Drop-off aur apna kiraya likhein')),
-      );
-      return;
-    }
-
-    await ridesRef.add({
-      'passengerName': widget.user['name'] ?? 'Sawari',
-      'passengerPhone': widget.user['phone'] ?? '',
-      'pickup': pickupController.text.trim(),
-      'dropoff': dropoffController.text.trim(),
-      'fare': fareController.text.trim(),
-      'currency': currency,
-      'status': 'Pending',
-      'counterOffer': '',
-      'driverName': '',
-      'driverPhone': '',
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-
-    dropoffController.clear();
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: Color(0xFFFFC107),
-          content: Text(
-            'Ride Request Live Bhej Di Gayi Hai!',
-            style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
-          ),
-        ),
-      );
+  Future<void> _loadPhone() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('user_phone') ?? '';
+    setState(() => _phone = saved);
+    if (saved.isEmpty && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _askPhoneDialog());
     }
   }
 
-  void showCounterDialog(String docId, String currentFare) {
-    final TextEditingController counterCtrl =
-        TextEditingController(text: currentFare);
-    showDialog(
+  Future<void> _savePhone(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('user_phone', value.trim());
+    setState(() => _phone = value.trim());
+  }
+
+  Future<void> _askPhoneDialog() async {
+    final ctrl = TextEditingController(text: _phone);
+    await showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A202C),
-        title: const Text('Apna Kiraya Offer Karein'),
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: const Text(
+          'Your Phone / WhatsApp',
+          style: TextStyle(color: Color(0xFFFFC107)),
+        ),
         content: TextField(
-          controller: counterCtrl,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(
-            hintText: 'Naya kiraya ($currency)',
+          controller: ctrl,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            hintText: '03XXXXXXXXX',
+            border: OutlineInputBorder(),
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
-          ),
           ElevatedButton(
+            onPressed: () async {
+              if (ctrl.text.trim().isNotEmpty) {
+                await _savePhone(ctrl.text);
+                if (ctx.mounted) Navigator.pop(ctx);
+              }
+            },
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFFFC107),
               foregroundColor: Colors.black,
             ),
-            onPressed: () async {
-              if (counterCtrl.text.isNotEmpty) {
-                await ridesRef.doc(docId).update({
-                  'status': 'Counter Offer: $currency ${counterCtrl.text.trim()}',
-                  'counterOffer': counterCtrl.text.trim(),
-                  'driverName': widget.user['name'] ?? 'Driver',
-                  'driverPhone': widget.user['phone'] ?? '',
-                });
-              }
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Send Offer'),
+            child: const Text('Save'),
           ),
         ],
       ),
     );
   }
 
-  Future<void> logout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('rememberMe', false);
+  Future<void> _fetchLocation() async {
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.always ||
+          perm == LocationPermission.whileInUse) {
+        final pos = await Geolocator.getCurrentPosition();
+        if (mounted) {
+          setState(() {
+            _currentLocation = LatLng(pos.latitude, pos.longitude);
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _requestRide() async {
+    if (_pickupCtrl.text.trim().isEmpty ||
+        _dropoffCtrl.text.trim().isEmpty ||
+        _fareCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter pickup, drop-off, and fare.')),
+      );
+      return;
+    }
+    if (_phone.isEmpty) {
+      await _askPhoneDialog();
+      if (_phone.isEmpty) return;
+    }
+
+    await FirebaseFirestore.instance.collection('rides').add({
+      'passengerId': widget.user.uid,
+      'passengerName': widget.user.displayName ?? 'Passenger',
+      'passengerEmail': widget.user.email ?? '',
+      'passengerPhone': _phone,
+      'pickup': _pickupCtrl.text.trim(),
+      'dropoff': _dropoffCtrl.text.trim(),
+      'fare': _fareCtrl.text.trim(),
+      'status': 'open',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    _pickupCtrl.clear();
+    _dropoffCtrl.clear();
+    _fareCtrl.clear();
     if (mounted) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const AuthScreen()),
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ride requested! Waiting for drivers.')),
       );
     }
+  }
+
+  Future<void> _acceptRide(String rideId) async {
+    if (_phone.isEmpty) {
+      await _askPhoneDialog();
+      if (_phone.isEmpty) return;
+    }
+    await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
+      'status': 'accepted',
+      'driverId': widget.user.uid,
+      'driverName': widget.user.displayName ?? 'Driver',
+      'driverEmail': widget.user.email ?? '',
+      'driverPhone': _phone,
+    });
+  }
+
+  Future<void> _completeRide(String rideId) async {
+    await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
+      'status': 'completed',
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0F131A),
-        elevation: 0,
-        title: Row(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFC107),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(Icons.local_taxi, color: Colors.black, size: 20),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'BugtiCab',
-                  style: TextStyle(
-                    color: Color(0xFFFFC107),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18,
-                  ),
-                ),
-                Text(
-                  '${widget.user['name']} (${widget.user['phone']})',
-                  style: const TextStyle(color: Colors.white60, fontSize: 11),
-                ),
-              ],
+            const Text('BugtiCab', style: TextStyle(fontWeight: FontWeight.bold)),
+            Text(
+              widget.user.email ?? '',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
             ),
           ],
         ),
         actions: [
-          DropdownButton<String>(
-            value: currency,
-            dropdownColor: const Color(0xFF1A202C),
-            underline: const SizedBox(),
-            style: const TextStyle(
-              color: Color(0xFFFFC107),
-              fontWeight: FontWeight.bold,
-            ),
-            items: ['PKR', 'USD', 'AED', 'SAR']
-                .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                .toList(),
-            onChanged: (val) {
-              if (val != null) setState(() => currency = val);
-            },
+          IconButton(
+            icon: const Icon(Icons.phone_android),
+            tooltip: 'Update Phone',
+            onPressed: _askPhoneDialog,
           ),
           IconButton(
-            icon: const Icon(Icons.logout, color: Colors.redAccent),
-            onPressed: logout,
+            icon: const Icon(Icons.logout),
+            tooltip: 'Sign Out',
+            onPressed: () => FirebaseAuth.instance.signOut(),
           ),
         ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        child: Column(
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _RoleButton(
+                    label: 'Passenger',
+                    icon: Icons.person_rounded,
+                    selected: !_isDriver,
+                    onTap: () => setState(() => _isDriver = false),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _RoleButton(
+                    label: 'Driver',
+                    icon: Icons.local_taxi_rounded,
+                    selected: _isDriver,
+                    onTap: () => setState(() => _isDriver = true),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _isDriver ? _buildDriverView() : _buildPassengerView(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPassengerView() {
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      children: [
+        SizedBox(
+          height: 170,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: FlutterMap(
+              options: MapOptions(
+                initialCenter: _currentLocation,
+                initialZoom: 14,
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.bugticab.app',
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: _currentLocation,
+                      width: 44,
+                      height: 44,
+                      child: const Icon(
+                        Icons.person_pin_circle_rounded,
+                        color: Color(0xFFFFC107),
+                        size: 42,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _pickupCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Pickup Location',
+            prefixIcon: Icon(Icons.my_location, color: Color(0xFFFFC107)),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _dropoffCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Drop-off Location',
+            prefixIcon: Icon(Icons.location_on, color: Colors.redAccent),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _fareCtrl,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Offer Fare (PKR)',
+            prefixIcon: Icon(Icons.payments_rounded, color: Colors.greenAccent),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 48,
+          child: ElevatedButton.icon(
+            onPressed: _requestRide,
+            icon: const Icon(Icons.local_taxi_rounded),
+            label: const Text(
+              'Request Ride',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFFC107),
+              foregroundColor: Colors.black,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'Your Active Rides',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFFFFC107),
+          ),
+        ),
+        const SizedBox(height: 8),
+        StreamBuilder<QuerySnapshot>(
+          stream: FirebaseFirestore.instance
+              .collection('rides')
+              .where('passengerId', isEqualTo: widget.user.uid)
+              .snapshots(),
+          builder: (context, snapshot) {
+            if (!snapshot.hasData) return const SizedBox.shrink();
+            final docs = snapshot.data!.docs.where((d) {
+              final s = (d.data() as Map<String, dynamic>)['status'];
+              return s == 'open' || s == 'accepted';
+            }).toList();
+            if (docs.isEmpty) {
+              return const Text(
+                'No active ride right now.',
+                style: TextStyle(color: Colors.grey),
+              );
+            }
+            return Column(
+              children: docs.map((doc) {
+                final data = doc.data() as Map<String, dynamic>;
+                final status = data['status'] ?? 'open';
+                final driverPhone = data['driverPhone'] ?? '';
+                final driverName = data['driverName'] ?? 'Driver';
+                return Card(
+                  color: const Color(0xFF1E1E1E),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.local_taxi_rounded,
+                                color: Color(0xFFFFC107)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${data['pickup']} -> ${data['dropoff']}',
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            Text(
+                              'PKR ${data['fare']}',
+                              style: const TextStyle(
+                                color: Color(0xFFFFC107),
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          status == 'open'
+                              ? 'Status: Searching for drivers...'
+                              : 'Driver: $driverName',
+                          style: TextStyle(
+                            color: status == 'open'
+                                ? Colors.orangeAccent
+                                : Colors.greenAccent,
+                          ),
+                        ),
+                        if (status == 'accepted') ...[
+                          const SizedBox(height: 10),
+                          _ActionButtons(
+                            rideId: doc.id,
+                            chatTitle: 'Chat with $driverName',
+                            otherPhone: driverPhone,
+                            onComplete: () => _completeRide(doc.id),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDriverView() {
+    return StreamBuilder<QuerySnapshot>(
+      stream: FirebaseFirestore.instance.collection('rides').snapshots(),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Center(
+            child: CircularProgressIndicator(color: Color(0xFFFFC107)),
+          );
+        }
+        final docs = snapshot.data!.docs.where((d) {
+          final data = d.data() as Map<String, dynamic>;
+          final status = data['status'];
+          return status == 'open' ||
+              (status == 'accepted' && data['driverId'] == widget.user.uid);
+        }).toList();
+
+        if (docs.isEmpty) {
+          return const Center(
+            child: Text(
+              'No ride requests available right now.',
+              style: TextStyle(color: Colors.grey),
+            ),
+          );
+        }
+
+        return ListView.builder(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          itemCount: docs.length,
+          itemBuilder: (context, index) {
+            final doc = docs[index];
+            final data = doc.data() as Map<String, dynamic>;
+            final status = data['status'] ?? 'open';
+            final passengerName = data['passengerName'] ?? 'Passenger';
+            final passengerPhone = data['passengerPhone'] ?? '';
+
+            return Card(
+              color: const Color(0xFF1E1E1E),
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFFFC107),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.person_rounded,
+                            color: Colors.black,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                passengerName,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                ),
+                              ),
+                              Text(
+                                '${data['pickup']} -> ${data['dropoff']}',
+                                style: const TextStyle(color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          'PKR ${data['fare']}',
+                          style: const TextStyle(
+                            color: Color(0xFFFFC107),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    if (status == 'open')
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: () => _acceptRide(doc.id),
+                          icon: const Icon(Icons.check_circle),
+                          label: const Text(
+                            'Accept Ride',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFFFC107),
+                            foregroundColor: Colors.black,
+                          ),
+                        ),
+                      )
+                    else
+                      _ActionButtons(
+                        rideId: doc.id,
+                        chatTitle: 'Chat with $passengerName',
+                        otherPhone: passengerPhone,
+                        onComplete: () => _completeRide(doc.id),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _RoleButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _RoleButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFFFFC107) : const Color(0xFF1E1E1E),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? const Color(0xFFFFC107) : Colors.grey.shade800,
+            width: 1.5,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.all(4),
+              padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: const Color(0xFF181E29),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white12),
+                color: selected ? Colors.black : const Color(0xFF2C2C2C),
+                shape: BoxShape.circle,
               ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => isDriverMode = false),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        decoration: BoxDecoration(
-                          color: !isDriverMode
-                              ? const Color(0xFFFFC107)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Center(
-                          child: Text(
-                            'Passenger Mode',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: !isDriverMode ? Colors.black : Colors.white70,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => isDriverMode = true),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        decoration: BoxDecoration(
-                          color: isDriverMode
-                              ? const Color(0xFFFFC107)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Center(
-                          child: Text(
-                            'Driver Mode',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: isDriverMode ? Colors.black : Colors.white70,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+              child: Icon(
+                icon,
+                size: 28,
+                color: selected ? const Color(0xFFFFC107) : Colors.white,
               ),
             ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: isDriverMode ? buildDriverView() : buildPassengerView(),
+            const SizedBox(width: 10),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: selected ? Colors.black : Colors.white,
+              ),
             ),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget buildLiveMapWidget() {
-    return Container(
-      height: 200,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFFFC107), width: 1.5),
+class _ActionButtons extends StatelessWidget {
+  final String rideId;
+  final String chatTitle;
+  final String otherPhone;
+  final VoidCallback onComplete;
+
+  const _ActionButtons({
+    required this.rideId,
+    required this.chatTitle,
+    required this.otherPhone,
+    required this.onComplete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        ElevatedButton.icon(
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ChatScreen(
+                  rideId: rideId,
+                  title: chatTitle,
+                  otherPhone: otherPhone,
+                ),
+              ),
+            );
+          },
+          icon: const Icon(Icons.chat_rounded, size: 18),
+          label: const Text('Chat'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFFFFC107),
+            foregroundColor: Colors.black,
+          ),
+        ),
+        ElevatedButton.icon(
+          onPressed: () => _launchCall(otherPhone),
+          icon: const Icon(Icons.call, size: 18),
+          label: const Text('Call'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.blueAccent,
+            foregroundColor: Colors.white,
+          ),
+        ),
+        ElevatedButton.icon(
+          onPressed: () => _launchWhatsApp(otherPhone),
+          icon: const Icon(Icons.message, size: 18),
+          label: const Text('WhatsApp'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.green,
+            foregroundColor: Colors.white,
+          ),
+        ),
+        OutlinedButton(
+          onPressed: onComplete,
+          child: const Text('Complete'),
+        ),
+      ],
+    );
+  }
+}
+
+class ChatScreen extends StatefulWidget {
+  final String rideId;
+  final String title;
+  final String otherPhone;
+
+  const ChatScreen({
+    super.key,
+    required this.rideId,
+    required this.title,
+    required this.otherPhone,
+  });
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final _msgCtrl = TextEditingController();
+  final _user = FirebaseAuth.instance.currentUser!;
+
+  Future<void> _send() async {
+    final text = _msgCtrl.text.trim();
+    if (text.isEmpty) return;
+    _msgCtrl.clear();
+    await FirebaseFirestore.instance
+        .collection('rides')
+        .doc(widget.rideId)
+        .collection('messages')
+        .add({
+      'senderId': _user.uid,
+      'senderName': _user.displayName ?? 'User',
+      'text': text,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.call, color: Colors.blueAccent),
+            onPressed: () => _launchCall(widget.otherPhone),
+          ),
+          IconButton(
+            icon: const Icon(Icons.message, color: Colors.greenAccent),
+            onPressed: () => _launchWhatsApp(widget.otherPhone),
+          ),
+        ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
+      body: Column(
         children: [
-          FlutterMap(
-            mapController: mapController,
-            options: MapOptions(
-              initialCenter: currentCenter,
-              initialZoom: 14.0,
-              onTap: (tapPos, point) {
-                setState(() {
-                  if (selectingPickupOnMap) {
-                    pickupLatLng = point;
-                    pickupController.text =
-                        'Pin (${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)})';
-                  } else {
-                    dropoffLatLng = point;
-                    dropoffController.text =
-                        'Drop (${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)})';
-                  }
-                });
+          Expanded(
+            child: StreamBuilder<QuerySnapshot>(
+              stream: FirebaseFirestore.instance
+                  .collection('rides')
+                  .doc(widget.rideId)
+                  .collection('messages')
+                  .orderBy('createdAt', descending: false)
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) {
+                  return const Center(
+                    child: CircularProgressIndicator(color: Color(0xFFFFC107)),
+                  );
+                }
+                final msgs = snapshot.data!.docs;
+                if (msgs.isEmpty) {
+                  return const Center(
+                    child: Text(
+                      'Say hello to start chatting!',
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: msgs.length,
+                  itemBuilder: (context, index) {
+                    final data = msgs[index].data() as Map<String, dynamic>;
+                    final isMe = data['senderId'] == _user.uid;
+                    return Align(
+                      alignment:
+                          isMe ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isMe
+                              ? const Color(0xFFFFC107)
+                              : const Color(0xFF2A2A2A),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              data['senderName'] ?? '',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: isMe ? Colors.black54 : Colors.grey,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              data['text'] ?? '',
+                              style: TextStyle(
+                                color: isMe ? Colors.black : Colors.white,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
               },
             ),
-            children: [
-              TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.example.bugticab',
-              ),
-              MarkerLayer(
-                markers: [
-                  if (pickupLatLng != null)
-                    Marker(
-                      point: pickupLatLng!,
-                      width: 40,
-                      height: 40,
-                      child: const Icon(
-                        Icons.my_location,
-                        color: Colors.green,
-                        size: 32,
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _msgCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Type a message...',
+                        border: OutlineInputBorder(),
                       ),
                     ),
-                  if (dropoffLatLng != null)
-                    Marker(
-                      point: dropoffLatLng!,
-                      width: 40,
-                      height: 40,
-                      child: const Icon(
-                        Icons.location_on,
-                        color: Colors.red,
-                        size: 36,
-                      ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _send,
+                    icon: const Icon(Icons.send_rounded),
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFFFFC107),
+                      foregroundColor: Colors.black,
                     ),
+                  ),
                 ],
               ),
-            ],
-          ),
-          Positioned(
-            top: 8,
-            left: 8,
-            child: GestureDetector(
-              onTap: () =>
-                  setState(() => selectingPickupOnMap = !selectingPickupOnMap),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.black87,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  selectingPickupOnMap
-                      ? 'Map Tap: Pickup Select Ho Raha Hai'
-                      : 'Map Tap: Drop-off Select Ho Raha Hai',
-                  style: const TextStyle(
-                    color: Color(0xFFFFC107),
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: 8,
-            right: 8,
-            child: FloatingActionButton.small(
-              backgroundColor: const Color(0xFFFFC107),
-              onPressed: fetchCurrentGPS,
-              child: const Icon(Icons.gps_fixed, color: Colors.black),
             ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget buildPassengerView() {
-    return ListView(
-      children: [
-        buildLiveMapWidget(),
-        const SizedBox(height: 10),
-        buildInputField(pickupController, 'Pickup Location (ya Map par tap karein)', Icons.my_location),
-        const SizedBox(height: 8),
-        buildInputField(dropoffController, 'Drop-off Destination (ya Map par tap karein)', Icons.location_on),
-        const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: const Color(0xFF181E29),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Apni Marzi Ka Kiraya Likhein (Flexible Fare):',
-                style: TextStyle(
-                  color: Color(0xFFFFC107),
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white12,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(55, 45),
-                    ),
-                    onPressed: () => adjustFare(-50),
-                    child: const Text('-50'),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: fareController,
-                      keyboardType: TextInputType.number,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFFFFC107),
-                      ),
-                      decoration: InputDecoration(
-                        prefixText: '$currency ',
-                        filled: true,
-                        fillColor: const Color(0xFF0F131A),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white12,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(55, 45),
-                    ),
-                    onPressed: () => adjustFare(50),
-                    child: const Text('+50'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          height: 48,
-          child: ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFFC107),
-              foregroundColor: Colors.black,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            onPressed: postRide,
-            child: const Text(
-              'Find Drivers (Live)',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        const Text(
-          'Live Rides & Driver Offers:',
-          style: TextStyle(
-            color: Color(0xFFFFC107),
-            fontWeight: FontWeight.bold,
-            fontSize: 15,
-          ),
-        ),
-        const SizedBox(height: 8),
-        buildLiveRidesList(isDriver: false),
-      ],
-    );
+Future<void> _launchCall(String phone) async {
+  final clean = phone.replaceAll(RegExp(r'[^0-9+]'), '');
+  if (clean.isEmpty) return;
+  await launchUrl(Uri.parse('tel:$clean'), mode: LaunchMode.externalApplication);
+}
+
+Future<void> _launchWhatsApp(String phone) async {
+  var clean = phone.replaceAll(RegExp(r'[^0-9]'), '');
+  if (clean.startsWith('0')) {
+    clean = '92${clean.substring(1)}';
   }
-
-  Widget buildDriverView() {
-    return ListView(
-      children: [
-        buildLiveMapWidget(),
-        const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: const Color(0xFF181E29),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white12),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                isDriverOnline ? 'Status: ONLINE (Live)' : 'Status: OFFLINE',
-                style: TextStyle(
-                  color: isDriverOnline ? Colors.greenAccent : Colors.grey,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Switch(
-                value: isDriverOnline,
-                activeColor: const Color(0xFFFFC107),
-                onChanged: (val) => setState(() => isDriverOnline = val),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (!isDriverOnline)
-          const Center(
-            child: Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'Rides dekhne ke liye Online switch on karein',
-                style: TextStyle(color: Colors.white54),
-              ),
-            ),
-          )
-        else
-          buildLiveRidesList(isDriver: true),
-      ],
-    );
-  }
-
-  Widget buildLiveRidesList({required bool isDriver}) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: ridesRef.orderBy('createdAt', descending: true).snapshots(),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return const Text(
-            'Firebase Rules check karein (Test mode on karein)',
-            style: TextStyle(color: Colors.redAccent),
-          );
-        }
-        if (!snapshot.hasData) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(20),
-              child: CircularProgressIndicator(color: Color(0xFFFFC107)),
-            ),
-          );
-        }
-
-        final docs = snapshot.data!.docs;
-        if (docs.isEmpty) {
-          return const Padding(
-            padding: EdgeInsets.all(20),
-            child: Center(
-              child: Text(
-                'Abhi koi live ride nahi hai',
-                style: TextStyle(color: Colors.white54),
-              ),
-            ),
-          );
-        }
-
-        return Column(
-          children: docs.map((doc) {
-            final data = doc.data() as Map<String, dynamic>;
-            final status = data['status'] ?? 'Pending';
-            final cur = data['currency'] ?? 'PKR';
-            final fare = data['fare'] ?? '0';
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF181E29),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.white12),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        '${data['passengerName'] ?? 'Sawari'} (${data['passengerPhone'] ?? ''})',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
-                      ),
-                      Text(
-                        '$cur $fare',
-                        style: const TextStyle(
-                          color: Color(0xFFFFC107),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'From: ${data['pickup']}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                  Text(
-                    'To: ${data['dropoff']}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Status: $status',
-                    style: TextStyle(
-                      color: status == 'Accepted'
-                          ? Colors.greenAccent
-                          : const Color(0xFFFFC107),
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (isDriver) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFFFC107),
-                              foregroundColor: Colors.black,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                            ),
-                            onPressed: () async {
-                              await ridesRef.doc(doc.id).update({
-                                'status': 'Accepted',
-                                'driverName': widget.user['name'] ?? 'Driver',
-                                'driverPhone': widget.user['phone'] ?? '',
-                              });
-                            },
-                            child: const Text(
-                              'Accept Fare',
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFFFFC107),
-                              side: const BorderSide(color: Color(0xFFFFC107)),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                            ),
-                            onPressed: () => showCounterDialog(doc.id, fare),
-                            child: const Text('Counter Offer'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else if (status.toString().startsWith('Counter Offer')) ...[
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.greenAccent,
-                          foregroundColor: Colors.black,
-                        ),
-                        onPressed: () async {
-                          await ridesRef.doc(doc.id).update({
-                            'fare': data['counterOffer'] ?? fare,
-                            'status': 'Accepted',
-                          });
-                        },
-                        child: const Text(
-                          'Accept Driver Offer',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            );
-          }).toList(),
-        );
-      },
-    );
-  }
-
-  Widget buildInputField(
-    TextEditingController controller,
-    String hint,
-    IconData icon,
-  ) {
-    return TextField(
-      controller: controller,
-      decoration: InputDecoration(
-        hintText: hint,
-        prefixIcon: Icon(icon, color: const Color(0xFFFFC107)),
-        filled: true,
-        fillColor: const Color(0xFF181E29),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-      ),
-    );
-  }
+  if (clean.isEmpty) return;
+  await launchUrl(
+    Uri.parse('https://wa.me/$clean'),
+    mode: LaunchMode.externalApplication,
+  );
 }
