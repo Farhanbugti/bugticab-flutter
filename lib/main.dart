@@ -4,20 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  try {
-    await Firebase.initializeApp();
-  } catch (e) {
-    debugPrint("Firebase init error: $e");
-  }
+  await Firebase.initializeApp();
   runApp(const BugtiCabApp());
 }
 
@@ -30,72 +27,69 @@ class BugtiCabApp extends StatelessWidget {
       title: 'BugtiCab',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFFFB300)),
-        scaffoldBackgroundColor: const Color(0xFFF7F8FA),
+        primaryColor: const Color(0xFFFFB800),
+        scaffoldBackgroundColor: const Color(0xFFF6F6F2),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFFFB800),
+          primary: const Color(0xFFFFB800),
+        ),
         useMaterial3: true,
       ),
-      home: const AuthScreen(),
+      home: const AuthGate(),
     );
   }
 }
 
-// =========================================================
-// CLEAN MULTI-COLOR GOOGLE 'G' LOGO
-// =========================================================
-class GoogleLogoIcon extends StatelessWidget {
-  final double size;
-  const GoogleLogoIcon({super.key, this.size = 24});
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size(size, size),
-      painter: _GoogleLogoPainter(),
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator(color: Color(0xFFFFB800))),
+          );
+        }
+        if (snapshot.hasData && snapshot.data != null) {
+          return const RoleRouterScreen();
+        }
+        return const AuthScreen();
+      },
     );
   }
 }
 
-class _GoogleLogoPainter extends CustomPainter {
+class RoleRouterScreen extends StatelessWidget {
+  const RoleRouterScreen({super.key});
+
   @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double h = size.height;
-    final double stroke = w * 0.18;
-    final Rect rect = Rect.fromLTWH(stroke / 2, stroke / 2, w - stroke, h - stroke);
-
-    final Paint paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.butt;
-
-    paint.color = const Color(0xFFEA4335);
-    canvas.drawArc(rect, -2.4, 1.9, false, paint);
-
-    paint.color = const Color(0xFFFBBC05);
-    canvas.drawArc(rect, 2.5, 1.4, false, paint);
-
-    paint.color = const Color(0xFF34A853);
-    canvas.drawArc(rect, 0.7, 1.8, false, paint);
-
-    paint.color = const Color(0xFF4285F4);
-    canvas.drawArc(rect, -0.5, 1.2, false, paint);
-
-    final Paint barPaint = Paint()
-      ..color = const Color(0xFF4285F4)
-      ..style = PaintingStyle.fill;
-    canvas.drawRect(
-      Rect.fromLTWH(w * 0.5, h * 0.42, w * 0.46, stroke),
-      barPaint,
+  Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser!;
+    return FutureBuilder<DocumentSnapshot>(
+      future: FirebaseFirestore.instance.collection('users').doc(user.uid).get(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator(color: Color(0xFFFFB800))),
+          );
+        }
+        final data = snapshot.data?.data() as Map<String, dynamic>?;
+        final role = data?['role'] ?? 'passenger';
+        if (role == 'driver') {
+          return const DriverHomeScreen();
+        }
+        return const PassengerHomeScreen();
+      },
     );
   }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-// =========================================================
-// 1. AUTH SCREEN (EMAIL/PASS + PHONE OTP + GMAIL LOGIN)
-// =========================================================
+// ==========================================
+// 1. AUTH SCREEN (100% ENGLISH)
+// ==========================================
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
 
@@ -104,136 +98,157 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  String authMethod = 'email'; // 'email' or 'phone'
-  bool isSignUp = false;
-  bool rememberMe = true;
-  bool obscurePassword = true;
-  String selectedRole = 'Sawari'; // 'Sawari' or 'Driver'
-  bool isLoading = false;
+  String _selectedRole = 'passenger'; // 'passenger' or 'driver'
+  bool _isPhoneMode = false;
+  bool _isSignUp = false;
+  bool _obscurePassword = true;
+  bool _rememberMe = true;
+  bool _isLoading = false;
 
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-
   final _phoneController = TextEditingController();
   final _otpController = TextEditingController();
+  final _vehicleController = TextEditingController();
+
   String? _verificationId;
   bool _otpSent = false;
 
-  void _showMsg(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedCredentials();
   }
 
-  Future<void> _goToHome(String name, String contact) async {
+  Future<void> _loadSavedCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _emailController.text = prefs.getString('saved_email') ?? '';
+      _passwordController.text = prefs.getString('saved_password') ?? '';
+      _selectedRole = prefs.getString('saved_role') ?? 'passenger';
+    });
+  }
+
+  Future<void> _saveCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (_rememberMe) {
+      await prefs.setString('saved_email', _emailController.text.trim());
+      await prefs.setString('saved_password', _passwordController.text);
+      await prefs.setString('saved_role', _selectedRole);
+    } else {
+      await prefs.remove('saved_email');
+      await prefs.remove('saved_password');
+    }
+  }
+
+  void _showMessage(String msg, {bool isError = false}) {
     if (!mounted) return;
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => HomeMapScreen(
-          userName: name,
-          userContact: contact,
-          role: selectedRole,
-        ),
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isError ? Colors.red.shade700 : Colors.black87,
       ),
     );
   }
 
+  Future<void> _saveUserProfile(User user, {String? name, String? phone, String? vehicle}) async {
+    final docRef = FirebaseFirestore.instance.collection('users').doc(user.uid);
+    final doc = await docRef.get();
+    if (!doc.exists || _isSignUp) {
+      await docRef.set({
+        'uid': user.uid,
+        'name': name ?? user.displayName ?? 'BugtiCab User',
+        'email': user.email ?? '',
+        'phone': phone ?? user.phoneNumber ?? '',
+        'role': _selectedRole,
+        'vehicle': vehicle ?? '',
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } else {
+      await docRef.update({'role': _selectedRole});
+    }
+  }
+
   Future<void> _handleEmailAuth() async {
     final email = _emailController.text.trim();
-    final password = _passwordController.text.trim();
-    final name = _nameController.text.trim();
-
-    if (email.isEmpty || password.isEmpty || (isSignUp && name.isEmpty)) {
-      _showMsg('Tamam khane pur karein!');
+    final password = _passwordController.text;
+    if (email.isEmpty || password.isEmpty) {
+      _showMessage('Please enter both email and password.', isError: true);
       return;
     }
 
-    setState(() => isLoading = true);
+    setState(() => _isLoading = true);
     try {
-      if (isSignUp) {
-        final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+      UserCredential cred;
+      if (_isSignUp) {
+        cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
           email: email,
           password: password,
         );
-        await cred.user?.updateDisplayName(name);
-        await FirebaseFirestore.instance.collection('users').doc(cred.user!.uid).set({
-          'name': name,
-          'email': email,
-          'role': selectedRole,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-        await _goToHome(name, email);
+        await _saveUserProfile(
+          cred.user!,
+          name: _nameController.text.trim(),
+          phone: _phoneController.text.trim(),
+          vehicle: _vehicleController.text.trim(),
+        );
       } else {
-        final cred = await FirebaseAuth.instance.signInWithEmailAndPassword(
+        cred = await FirebaseAuth.instance.signInWithEmailAndPassword(
           email: email,
           password: password,
         );
-        final doc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(cred.user!.uid)
-            .get();
-        final savedName = doc.data()?['name'] ?? cred.user?.displayName ?? 'User';
-        final savedRole = doc.data()?['role'] ?? selectedRole;
-        selectedRole = savedRole;
-        await _goToHome(savedName, email);
+        await _saveUserProfile(cred.user!);
       }
+      await _saveCredentials();
     } on FirebaseAuthException catch (e) {
-      _showMsg(e.message ?? 'Email/Password error!');
-    } catch (e) {
-      _showMsg('Error: $e');
+      _showMessage(e.message ?? 'Authentication failed.', isError: true);
     } finally {
-      if (mounted) setState(() => isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _handleForgotPassword() async {
     final email = _emailController.text.trim();
     if (email.isEmpty) {
-      _showMsg('Pehle apna Email likhein phir Forgot Password dabayein!');
+      _showMessage('Enter your email address first to reset password.', isError: true);
       return;
     }
     try {
       await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
-      _showMsg('Password reset link aapke Gmail/Email par bhej diya gaya hai!');
+      _showMessage('Password reset link sent to $email');
     } catch (e) {
-      _showMsg('Reset error: $e');
+      _showMessage('Could not send reset email. Check your address.', isError: true);
     }
   }
 
   Future<void> _sendPhoneOtp() async {
     String phone = _phoneController.text.trim();
     if (phone.isEmpty) {
-      _showMsg('Mobile number likhein (jaise 03331234567)');
+      _showMessage('Please enter your phone number (e.g. +923001234567).', isError: true);
       return;
     }
-    if (phone.startsWith('0')) {
-      phone = '+92${phone.substring(1)}';
-    } else if (!phone.startsWith('+')) {
-      phone = '+92$phone';
+    if (!phone.startsWith('+')) {
+      phone = '+92${phone.replaceFirst(RegExp(r'^0+'), '')}';
     }
 
-    setState(() => isLoading = true);
+    setState(() => _isLoading = true);
     await FirebaseAuth.instance.verifyPhoneNumber(
       phoneNumber: phone,
       verificationCompleted: (PhoneAuthCredential credential) async {
-        final res = await FirebaseAuth.instance.signInWithCredential(credential);
-        await _goToHome(
-          _nameController.text.isNotEmpty ? _nameController.text.trim() : 'BugtiCab User',
-          res.user?.phoneNumber ?? phone,
-        );
+        final cred = await FirebaseAuth.instance.signInWithCredential(credential);
+        await _saveUserProfile(cred.user!, phone: phone);
       },
       verificationFailed: (FirebaseAuthException e) {
-        setState(() => isLoading = false);
-        _showMsg('OTP Failed: ${e.message}');
+        setState(() => _isLoading = false);
+        _showMessage(e.message ?? 'OTP verification failed.', isError: true);
       },
       codeSent: (String verId, int? resendToken) {
         setState(() {
           _verificationId = verId;
           _otpSent = true;
-          isLoading = false;
+          _isLoading = false;
         });
-        _showMsg('OTP code aapke number $phone par bhej diya gaya hai!');
+        _showMessage('Verification code sent to $phone');
       },
       codeAutoRetrievalTimeout: (String verId) {
         _verificationId = verId;
@@ -241,62 +256,42 @@ class _AuthScreenState extends State<AuthScreen> {
     );
   }
 
-  Future<void> _verifyOtpCode() async {
-    final code = _otpController.text.trim();
-    if (_verificationId == null || code.length < 6) {
-      _showMsg('6-hindson ka OTP code likhein!');
-      return;
-    }
-    setState(() => isLoading = true);
+  Future<void> _verifyOtp() async {
+    if (_verificationId == null || _otpController.text.trim().isEmpty) return;
+    setState(() => _isLoading = true);
     try {
       final credential = PhoneAuthProvider.credential(
         verificationId: _verificationId!,
-        smsCode: code,
+        smsCode: _otpController.text.trim(),
       );
-      final res = await FirebaseAuth.instance.signInWithCredential(credential);
-      final userName = _nameController.text.trim().isNotEmpty
-          ? _nameController.text.trim()
-          : 'BugtiCab User';
-      await FirebaseFirestore.instance.collection('users').doc(res.user!.uid).set({
-        'name': userName,
-        'phone': res.user?.phoneNumber ?? _phoneController.text.trim(),
-        'role': selectedRole,
-      }, SetOptions(merge: true));
-      await _goToHome(userName, res.user?.phoneNumber ?? _phoneController.text.trim());
+      final cred = await FirebaseAuth.instance.signInWithCredential(credential);
+      await _saveUserProfile(cred.user!, phone: _phoneController.text.trim());
     } catch (e) {
-      _showMsg('Ghalat OTP code!');
+      _showMessage('Invalid OTP code. Please try again.', isError: true);
     } finally {
-      if (mounted) setState(() => isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _handleGoogleSignIn() async {
-    setState(() => isLoading = true);
+    setState(() => _isLoading = true);
     try {
       final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
       if (googleUser == null) {
-        setState(() => isLoading = false);
+        setState(() => _isLoading = false);
         return;
       }
       final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
-      final OAuthCredential credential = GoogleAuthProvider.credential(
+      final AuthCredential credential = GoogleAuthProvider.credential(
         accessToken: googleAuth.accessToken,
         idToken: googleAuth.idToken,
       );
-      final UserCredential userCred =
-          await FirebaseAuth.instance.signInWithCredential(credential);
-
-      await FirebaseFirestore.instance.collection('users').doc(userCred.user!.uid).set({
-        'name': googleUser.displayName ?? 'Gmail User',
-        'email': googleUser.email,
-        'role': selectedRole,
-      }, SetOptions(merge: true));
-
-      await _goToHome(googleUser.displayName ?? 'Gmail User', googleUser.email);
+      final cred = await FirebaseAuth.instance.signInWithCredential(credential);
+      await _saveUserProfile(cred.user!);
     } catch (e) {
-      _showMsg('Google Sign-In error: $e');
+      _showMessage('Google Sign-In failed: $e', isError: true);
     } finally {
-      if (mounted) setState(() => isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -305,61 +300,105 @@ class _AuthScreenState extends State<AuthScreen> {
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SizedBox(height: 12),
-              Center(
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFB300),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: const Icon(Icons.local_taxi, size: 48, color: Colors.black),
+              Container(
+                width: 84,
+                height: 84,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFB800),
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFFFB800).withOpacity(0.35),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
                 ),
+                child: const Icon(Icons.local_taxi_rounded, size: 46, color: Colors.black87),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 16),
               const Text(
                 'BugtiCab',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
+                style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: Color(0xFF1E1E1E)),
               ),
-              const Text(
-                'Apni Sawari • Apna Kiraya (PKR)',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.black54, fontSize: 13),
+              const SizedBox(height: 4),
+              Text(
+                'Your Ride • Your Fare (PKR)',
+                style: TextStyle(fontSize: 14, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 24),
 
+              // Role Selector
               Row(
                 children: [
                   Expanded(
-                    child: ChoiceChip(
-                      label: const Center(
-                        child: Text('Sawari (Passenger)', style: TextStyle(fontWeight: FontWeight.bold)),
+                    child: GestureDetector(
+                      onTap: () => setState(() => _selectedRole = 'passenger'),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        decoration: BoxDecoration(
+                          color: _selectedRole == 'passenger' ? const Color(0xFFFFB800) : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _selectedRole == 'passenger' ? const Color(0xFFFFB800) : Colors.grey.shade300,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (_selectedRole == 'passenger')
+                              const Padding(
+                                padding: EdgeInsets.only(right: 6),
+                                child: Icon(Icons.check, size: 18, color: Colors.black87),
+                              ),
+                            const Text(
+                              'Passenger',
+                              style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87),
+                            ),
+                          ],
+                        ),
                       ),
-                      selected: selectedRole == 'Sawari',
-                      selectedColor: const Color(0xFFFFB300),
-                      onSelected: (_) => setState(() => selectedRole = 'Sawari'),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   Expanded(
-                    child: ChoiceChip(
-                      label: const Center(
-                        child: Text('Taxi Driver', style: TextStyle(fontWeight: FontWeight.bold)),
+                    child: GestureDetector(
+                      onTap: () => setState(() => _selectedRole = 'driver'),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        decoration: BoxDecoration(
+                          color: _selectedRole == 'driver' ? const Color(0xFFFFB800) : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _selectedRole == 'driver' ? const Color(0xFFFFB800) : Colors.grey.shade300,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (_selectedRole == 'driver')
+                              const Padding(
+                                padding: EdgeInsets.only(right: 6),
+                                child: Icon(Icons.check, size: 18, color: Colors.black87),
+                              ),
+                            const Text(
+                              'Taxi Driver',
+                              style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87),
+                            ),
+                          ],
+                        ),
                       ),
-                      selected: selectedRole == 'Driver',
-                      selectedColor: const Color(0xFFFFB300),
-                      onSelected: (_) => setState(() => selectedRole = 'Driver'),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
 
+              // Email vs Phone OTP Toggle
               Container(
                 decoration: BoxDecoration(
                   color: Colors.grey.shade200,
@@ -369,19 +408,20 @@ class _AuthScreenState extends State<AuthScreen> {
                   children: [
                     Expanded(
                       child: GestureDetector(
-                        onTap: () => setState(() => authMethod = 'email'),
+                        onTap: () => setState(() => _isPhoneMode = false),
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           decoration: BoxDecoration(
-                            color: authMethod == 'email' ? Colors.black : Colors.transparent,
+                            color: !_isPhoneMode ? const Color(0xFF141414) : Colors.transparent,
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: Text(
-                            'Email & Password',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: authMethod == 'email' ? Colors.white : Colors.black87,
-                              fontWeight: FontWeight.bold,
+                          child: Center(
+                            child: Text(
+                              'Email & Password',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: !_isPhoneMode ? Colors.white : Colors.black87,
+                              ),
                             ),
                           ),
                         ),
@@ -389,19 +429,20 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     Expanded(
                       child: GestureDetector(
-                        onTap: () => setState(() => authMethod = 'phone'),
+                        onTap: () => setState(() => _isPhoneMode = true),
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           decoration: BoxDecoration(
-                            color: authMethod == 'phone' ? Colors.black : Colors.transparent,
+                            color: _isPhoneMode ? const Color(0xFF141414) : Colors.transparent,
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: Text(
-                            'Phone OTP',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: authMethod == 'phone' ? Colors.white : Colors.black87,
-                              fontWeight: FontWeight.bold,
+                          child: Center(
+                            child: Text(
+                              'Phone OTP',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: _isPhoneMode ? Colors.white : Colors.black87,
+                              ),
                             ),
                           ),
                         ),
@@ -412,107 +453,139 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 18),
 
-              if (authMethod == 'email') ...[
-                if (isSignUp) ...[
+              if (!_isPhoneMode) ...[
+                if (_isSignUp) ...[
                   TextField(
                     controller: _nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Poora Naam',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.person),
+                    decoration: InputDecoration(
+                      labelText: 'Full Name',
+                      prefixIcon: const Icon(Icons.person_outline),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      filled: true,
+                      fillColor: Colors.white,
                     ),
                   ),
                   const SizedBox(height: 12),
+                  TextField(
+                    controller: _phoneController,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: 'Phone Number (for recovery)',
+                      prefixIcon: const Icon(Icons.phone_outlined),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      filled: true,
+                      fillColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (_selectedRole == 'driver') ...[
+                    TextField(
+                      controller: _vehicleController,
+                      decoration: InputDecoration(
+                        labelText: 'Car Model & Plate Number',
+                        prefixIcon: const Icon(Icons.directions_car_outlined),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        filled: true,
+                        fillColor: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 ],
                 TextField(
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Email / Gmail Address',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.email_outlined),
+                  decoration: InputDecoration(
+                    labelText: 'Email Address',
+                    prefixIcon: const Icon(Icons.mail_outline),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    filled: true,
+                    fillColor: Colors.white,
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _passwordController,
-                  obscureText: obscurePassword,
+                  obscureText: _obscurePassword,
                   decoration: InputDecoration(
                     labelText: 'Password',
-                    border: const OutlineInputBorder(),
                     prefixIcon: const Icon(Icons.lock_outline),
                     suffixIcon: IconButton(
-                      icon: Icon(obscurePassword ? Icons.visibility_off : Icons.visibility),
-                      onPressed: () => setState(() => obscurePassword = !obscurePassword),
+                      icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility),
+                      onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
                     ),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    filled: true,
+                    fillColor: Colors.white,
                   ),
                 ),
+                const SizedBox(height: 8),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Row(
                       children: [
                         Checkbox(
-                          value: rememberMe,
-                          activeColor: const Color(0xFFFFB300),
-                          onChanged: (v) => setState(() => rememberMe = v ?? true),
+                          value: _rememberMe,
+                          activeColor: const Color(0xFFFFB800),
+                          onChanged: (v) => setState(() => _rememberMe = v ?? true),
                         ),
-                        const Text('Remember me', style: TextStyle(fontSize: 13)),
+                        const Text('Remember me'),
                       ],
                     ),
                     TextButton(
                       onPressed: _handleForgotPassword,
-                      child: const Text('Forgot Password?', style: TextStyle(fontSize: 13)),
+                      child: const Text(
+                        'Forgot Password?',
+                        style: TextStyle(color: Color(0xFF9A6B00), fontWeight: FontWeight.w600),
+                      ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFFB300),
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFFB800),
+                      foregroundColor: Colors.black87,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      elevation: 0,
+                    ),
+                    onPressed: _isLoading ? null : _handleEmailAuth,
+                    child: _isLoading
+                        ? const CircularProgressIndicator(color: Colors.black87)
+                        : Text(
+                            _isSignUp ? 'Create Account' : 'Sign In',
+                            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                          ),
                   ),
-                  onPressed: isLoading ? null : _handleEmailAuth,
-                  child: isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
-                        )
-                      : Text(
-                          isSignUp ? 'Sign Up (Naya Account)' : 'Sign In',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
                 ),
-                TextButton(
-                  onPressed: () => setState(() => isSignUp = !isSignUp),
+                const SizedBox(height: 14),
+                GestureDetector(
+                  onTap: () => setState(() => _isSignUp = !_isSignUp),
                   child: Text(
-                    isSignUp
-                        ? 'Pehle se account hai? Sign In karein'
-                        : 'Naya account banana hai? Sign Up karein',
+                    _isSignUp
+                        ? 'Already have an account? Sign In'
+                        : 'New to BugtiCab? Create an Account',
+                    style: const TextStyle(
+                      color: Color(0xFF9A6B00),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
                   ),
                 ),
-              ],
-
-              if (authMethod == 'phone') ...[
-                TextField(
-                  controller: _nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Aapka Naam (Optional)',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.person),
-                  ),
-                ),
-                const SizedBox(height: 12),
+              ] else ...[
                 TextField(
                   controller: _phoneController,
                   keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(
-                    labelText: 'Mobile Number (03xx-xxxxxxx)',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.phone_android),
+                  decoration: InputDecoration(
+                    labelText: 'Mobile Number (+923...)',
+                    prefixIcon: const Icon(Icons.phone_android),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    filled: true,
+                    fillColor: Colors.white,
                   ),
                 ),
                 if (_otpSent) ...[
@@ -520,63 +593,65 @@ class _AuthScreenState extends State<AuthScreen> {
                   TextField(
                     controller: _otpController,
                     keyboardType: TextInputType.number,
-                    maxLength: 6,
-                    decoration: const InputDecoration(
-                      labelText: '6-Digit SMS OTP Code',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.sms),
+                    decoration: InputDecoration(
+                      labelText: '6-Digit SMS Code',
+                      prefixIcon: const Icon(Icons.sms_outlined),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      filled: true,
+                      fillColor: Colors.white,
                     ),
                   ),
                 ],
-                const SizedBox(height: 14),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFFB300),
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFFB800),
+                      foregroundColor: Colors.black87,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: _isLoading ? null : (_otpSent ? _verifyOtp : _sendPhoneOtp),
+                    child: _isLoading
+                        ? const CircularProgressIndicator(color: Colors.black87)
+                        : Text(
+                            _otpSent ? 'Verify & Continue' : 'Send OTP Code',
+                            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                          ),
                   ),
-                  onPressed: isLoading ? null : (_otpSent ? _verifyOtpCode : _sendPhoneOtp),
-                  child: isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
-                        )
-                      : Text(
-                          _otpSent ? 'Verify OTP & Enter' : 'Send Phone OTP',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
                 ),
               ],
 
-              const SizedBox(height: 14),
-              const Row(
+              const SizedBox(height: 22),
+              Row(
                 children: [
-                  Expanded(child: Divider()),
+                  Expanded(child: Divider(color: Colors.grey.shade400)),
                   Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10),
-                    child: Text('YA PHIR', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text('OR', style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w600)),
                   ),
-                  Expanded(child: Divider()),
+                  Expanded(child: Divider(color: Colors.grey.shade400)),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 18),
 
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: Colors.black87,
-                  side: BorderSide(color: Colors.grey.shade300, width: 1.5),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    side: BorderSide(color: Colors.grey.shade300),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  icon: const Icon(Icons.g_mobiledata_rounded, size: 32, color: Colors.blue),
+                  label: const Text(
+                    'Continue with Google',
+                    style: TextStyle(color: Colors.black87, fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  onPressed: _isLoading ? null : _handleGoogleSignIn,
                 ),
-                icon: const GoogleLogoIcon(size: 22),
-                label: const Text(
-                  'Continue with Google / Gmail',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                onPressed: isLoading ? null : _handleGoogleSignIn,
               ),
             ],
           ),
@@ -586,260 +661,238 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 }
 
-// =========================================================
-// 2. HOME MAP SCREEN (OFFLINE SATELLITE GPS + FARE BARGAIN)
-// =========================================================
-class HomeMapScreen extends StatefulWidget {
-  final String userName;
-  final String userContact;
-  final String role;
-
-  const HomeMapScreen({
-    super.key,
-    required this.userName,
-    required this.userContact,
-    required this.role,
-  });
+// ==========================================
+// 2. PASSENGER HOME SCREEN (NEW MAP + RING ALERT + ENGLISH)
+// ==========================================
+class PassengerHomeScreen extends StatefulWidget {
+  const PassengerHomeScreen({super.key});
 
   @override
-  State<HomeMapScreen> createState() => _HomeMapScreenState();
+  State<PassengerHomeScreen> createState() => _PassengerHomeScreenState();
 }
 
-class _HomeMapScreenState extends State<HomeMapScreen> {
+class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   final MapController _mapController = MapController();
-  LatLng _currentPosition = const LatLng(28.6453, 69.1836); // Sui, Balochistan
-  bool _gpsLocked = false;
-  StreamSubscription<Position>? _positionStream;
-
+  LatLng _currentLocation = const LatLng(28.6333, 69.1833); // Sui, Balochistan default
   final _pickupController = TextEditingController();
   final _dropController = TextEditingController();
   final _fareController = TextEditingController();
 
   String? _activeRideId;
-  bool _hasAlertedPassenger = false;
-  List<LatLng> _routePoints = [];
+  bool _hasAlertedAcceptance = false;
+  Timer? _ringTimer;
+  int _mapStyleIndex = 0;
+
+  // Modern Map Tile Styles (Carto Voyager, Carto Dark, Esri Satellite)
+  final List> _mapStyles = [
+    {
+      'name': 'Modern Street',
+      'url': 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+    },
+    {
+      'name': 'Dark Mode',
+      'url': 'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
+    },
+    {
+      'name': 'Satellite',
+      'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    },
+  ];
 
   @override
   void initState() {
     super.initState();
-    _startOfflineSatelliteGPS();
+    _initGPS();
   }
 
   @override
   void dispose() {
-    _positionStream?.cancel();
+    _ringTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> _startOfflineSatelliteGPS() async {
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) return;
+  Future<void> _initGPS() async {
+    try {
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.whileInUse || permission == LocationPermission.always) {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: AndroidSettings(
+            accuracy: LocationAccuracy.high,
+            forceLocationManager: true, // Works offline via satellite GPS
+          ),
+        );
+        if (mounted) {
+          setState(() {
+            _currentLocation = LatLng(pos.latitude, pos.longitude);
+          });
+          _mapController.move(_currentLocation, 15.5);
+        }
+      }
+    } catch (_) {}
+  }
 
-    LocationPermission permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.deniedForever ||
-        permission == LocationPermission.denied) {
-      return;
-    }
+  void _triggerDriverAcceptedAlert() {
+    if (_hasAlertedAcceptance) return;
+    _hasAlertedAcceptance = true;
 
-    final LocationSettings locationSettings = AndroidSettings(
-      accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 3,
-      forceLocationManager: true,
-    );
-
-    _positionStream = Geolocator.getPositionStream(
-      locationSettings: locationSettings,
-    ).listen((Position pos) {
-      if (!mounted) return;
-      setState(() {
-        _currentPosition = LatLng(pos.latitude, pos.longitude);
-        _gpsLocked = true;
-      });
-      _mapController.move(_currentPosition, 16.0);
-
-      if (widget.role == 'Driver' && _activeRideId != null) {
-        FirebaseFirestore.instance.collection('rides').doc(_activeRideId).update({
-          'driverLat': pos.latitude,
-          'driverLng': pos.longitude,
-        }).catchError((_) {});
+    int count = 0;
+    _ringTimer?.cancel();
+    _ringTimer = Timer.periodic(const Duration(milliseconds: 900), (timer) {
+      SystemSound.play(SystemSoundType.alert);
+      HapticFeedback.heavyImpact();
+      count++;
+      if (count >= 6) {
+        timer.cancel();
       }
     });
-  }
 
-  Future<void> _fetchRoute(LatLng start, LatLng end) async {
-    try {
-      final url = Uri.parse(
-        'https://router.project-osrm.org/route/v1/driving/${start.longitude},${start.latitude};${end.longitude},${end.latitude}?overview=full&geometries=geojson',
+    if (mounted) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(
+            children: [
+              Icon(Icons.notifications_active, color: Color(0xFFFFB800), size: 30),
+              SizedBox(width: 10),
+              Text('Driver Accepted!', style: TextStyle(fontWeight: FontWeight.w800)),
+            ],
+          ),
+          content: const Text(
+            'A BugtiCab driver has accepted your ride offer and is heading to your pickup point.',
+            style: TextStyle(fontSize: 15),
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFFB800),
+                foregroundColor: Colors.black87,
+              ),
+              onPressed: () {
+                _ringTimer?.cancel();
+                Navigator.pop(ctx);
+              },
+              child: const Text('Got It', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
       );
-      final response = await http.get(url);
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final coords = data['routes'][0]['geometry']['coordinates'] as List;
-        setState(() {
-          _routePoints = coords
-              .map((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
-              .toList();
-        });
-      }
-    } catch (_) {
-      setState(() {
-        _routePoints = [start, end];
-      });
-    }
-  }
-
-  Future<void> _triggerRingAlert() async {
-    for (int i = 0; i < 4; i++) {
-      await HapticFeedback.vibrate();
-      await SystemSound.play(SystemSoundType.alert);
-      await Future.delayed(const Duration(milliseconds: 600));
     }
   }
 
   Future<void> _requestRide() async {
-    if (_pickupController.text.isEmpty ||
-        _dropController.text.isEmpty ||
-        _fareController.text.isEmpty) {
+    final pickup = _pickupController.text.trim();
+    final drop = _dropController.text.trim();
+    final fare = _fareController.text.trim();
+
+    if (pickup.isEmpty || drop.isEmpty || fare.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pickup, Drop aur apna Kiraya (PKR) likhein!')),
+        const SnackBar(content: Text('Please enter pickup, destination, and your fare offer.')),
       );
       return;
     }
 
+    final user = FirebaseAuth.instance.currentUser!;
+    _hasAlertedAcceptance = false;
+
     final docRef = await FirebaseFirestore.instance.collection('rides').add({
-      'passengerName': widget.userName,
-      'passengerContact': widget.userContact,
-      'pickup': _pickupController.text.trim(),
-      'drop': _dropController.text.trim(),
-      'fare': _fareController.text.trim(),
-      'pickupLat': _currentPosition.latitude,
-      'pickupLng': _currentPosition.longitude,
-      'status': 'pending',
+      'passengerId': user.uid,
+      'passengerEmail': user.email ?? '',
+      'pickupAddress': pickup,
+      'dropAddress': drop,
+      'farePKR': int.tryParse(fare) ?? 200,
+      'pickupLat': _currentLocation.latitude,
+      'pickupLng': _currentLocation.longitude,
+      'status': 'searching',
+      'driverId': null,
+      'driverName': null,
       'createdAt': FieldValue.serverTimestamp(),
     });
 
     setState(() {
       _activeRideId = docRef.id;
-      _hasAlertedPassenger = false;
     });
   }
 
-  Future<void> _acceptRide(String rideId, double pLat, double pLng, {String? customFare}) async {
-    final updateData = <String, dynamic>{
-      'status': 'accepted',
-      'driverName': widget.userName,
-      'driverContact': widget.userContact,
-      'driverLat': _currentPosition.latitude,
-      'driverLng': _currentPosition.longitude,
-    };
-    if (customFare != null && customFare.isNotEmpty) {
-      updateData['fare'] = customFare;
-    }
-
-    await FirebaseFirestore.instance.collection('rides').doc(rideId).update(updateData);
-
+  Future<void> _cancelRide() async {
+    if (_activeRideId == null) return;
+    _ringTimer?.cancel();
+    await FirebaseFirestore.instance.collection('rides').doc(_activeRideId).update({
+      'status': 'cancelled',
+    });
     setState(() {
-      _activeRideId = rideId;
+      _activeRideId = null;
+      _hasAlertedAcceptance = false;
     });
-
-    await _fetchRoute(_currentPosition, LatLng(pLat, pLng));
-  }
-
-  void _showCounterOfferDialog(String rideId, String currentFare, double pLat, double pLng) {
-    final counterController = TextEditingController(text: currentFare);
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Naya Kiraya Offer Karein (PKR)'),
-        content: TextField(
-          controller: counterController,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'Driver Offer (PKR)',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFFB300)),
-            onPressed: () {
-              Navigator.pop(context);
-              _acceptRide(rideId, pLat, pLng, customFare: counterController.text.trim());
-            },
-            child: const Text('Send Offer & Accept', style: TextStyle(color: Colors.black)),
-          ),
-        ],
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFFFFB300),
-        title: Text(
-          'BugtiCab • ${widget.role}',
-          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black),
+        backgroundColor: const Color(0xFFFFB800),
+        elevation: 0,
+        title: const Text(
+          'BugtiCab • Passenger',
+          style: TextStyle(color: Colors.black87, fontWeight: FontWeight.w800, fontSize: 19),
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: Chip(
-              backgroundColor: Colors.white,
-              avatar: Icon(
-                Icons.satellite_alt,
-                size: 16,
-                color: _gpsLocked ? Colors.green : Colors.orange,
-              ),
-              label: Text(
-                _gpsLocked ? 'Offline GPS On' : 'Locating...',
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
-              ),
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
             ),
+            child: const Row(
+              children: [
+                Icon(Icons.satellite_alt, size: 15, color: Colors.green),
+                SizedBox(width: 4),
+                Text('GPS Ready', style: TextStyle(color: Colors.black87, fontSize: 12, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.logout, color: Colors.black87),
+            tooltip: 'Sign Out',
+            onPressed: () => FirebaseAuth.instance.signOut(),
           ),
         ],
       ),
       body: Stack(
         children: [
+          // Upgraded Map
           FlutterMap(
             mapController: _mapController,
             options: MapOptions(
-              initialCenter: _currentPosition,
-              initialZoom: 15.5,
+              initialCenter: _currentLocation,
+              initialZoom: 15.0,
+              onTap: (tapPos, point) {
+                setState(() => _currentLocation = point);
+              },
             ),
             children: [
               TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                urlTemplate: _mapStyles[_mapStyleIndex]['url']!,
                 userAgentPackageName: 'com.farhanbugti.bugticab',
               ),
-              if (_routePoints.isNotEmpty)
-                PolylineLayer(
-                  polylines: [
-                    Polyline(
-                      points: _routePoints,
-                      strokeWidth: 5.0,
-                      color: Colors.blueAccent,
-                    ),
-                  ],
-                ),
               MarkerLayer(
                 markers: [
                   Marker(
-                    point: _currentPosition,
-                    width: 50,
-                    height: 50,
-                    child: const Icon(
-                      Icons.my_location,
-                      color: Colors.blue,
-                      size: 38,
+                    point: _currentLocation,
+                    width: 54,
+                    height: 54,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFB800).withOpacity(0.25),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Center(
+                        child: Icon(Icons.my_location, color: Color(0xFF141414), size: 30),
+                      ),
                     ),
                   ),
                 ],
@@ -847,28 +900,50 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
             ],
           ),
 
+          // Map Style Switcher & Recenter GPS Buttons
           Positioned(
             top: 14,
             right: 14,
-            child: FloatingActionButton.small(
-              backgroundColor: Colors.white,
-              onPressed: () => _mapController.move(_currentPosition, 16.0),
-              child: const Icon(Icons.gps_fixed, color: Colors.black),
+            child: Column(
+              children: [
+                FloatingActionButton.small(
+                  heroTag: 'gps_btn',
+                  backgroundColor: Colors.white,
+                  onPressed: _initGPS,
+                  child: const Icon(Icons.gps_fixed, color: Colors.black87),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton.small(
+                  heroTag: 'layer_btn',
+                  backgroundColor: Colors.white,
+                  onPressed: () {
+                    setState(() {
+                      _mapStyleIndex = (_mapStyleIndex + 1) % _mapStyles.length;
+                    });
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Map Style: ${_mapStyles[_mapStyleIndex]['name']}'),
+                        duration: const Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                  child: const Icon(Icons.layers_rounded, color: Colors.black87),
+                ),
+              ],
             ),
           ),
 
+          // Bottom Ride Card
           Align(
             alignment: Alignment.bottomCenter,
             child: Container(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
               decoration: const BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-                boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 12)],
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 14, offset: Offset(0, -4))],
               ),
-              child: widget.role == 'Sawari'
-                  ? _buildPassengerPanel()
-                  : _buildDriverPanel(),
+              child: _activeRideId == null ? _buildBookingForm() : _buildActiveRideTracker(),
             ),
           ),
         ],
@@ -876,73 +951,25 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     );
   }
 
-  Widget _buildPassengerPanel() {
-    if (_activeRideId != null) {
-      return StreamBuilder<DocumentSnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('rides')
-            .doc(_activeRideId)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) return const CircularProgressIndicator();
-          final data = snapshot.data!.data() as Map<String, dynamic>?;
-          if (data == null) return const Text('Ride mukammal ya cancel ho gayi.');
-
-          final status = data['status'];
-          if (status == 'accepted' && !_hasAlertedPassenger) {
-            _hasAlertedPassenger = true;
-            _triggerRingAlert();
-          }
-
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                status == 'pending'
-                    ? 'Aapki Offer: PKR ${data['fare']} • Driver ka intezar...'
-                    : 'Driver Aa Raha Hai! (${data['driverName']}) • Kiraya: PKR ${data['fare']}',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 10),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                onPressed: () {
-                  FirebaseFirestore.instance
-                      .collection('rides')
-                      .doc(_activeRideId)
-                      .delete();
-                  setState(() {
-                    _activeRideId = null;
-                    _routePoints = [];
-                  });
-                },
-                child: const Text('Ride Cancel Karein', style: TextStyle(color: Colors.white)),
-              ),
-            ],
-          );
-        },
-      );
-    }
-
+  Widget _buildBookingForm() {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         TextField(
           controller: _pickupController,
           decoration: const InputDecoration(
-            hintText: 'Pickup Jagah (e.g. Sui Bazaar)',
-            prefixIcon: Icon(Icons.trip_origin, color: Colors.green),
-            isDense: true,
+            prefixIcon: Icon(Icons.radio_button_checked, color: Colors.green),
+            hintText: 'Pickup Location (e.g. Sui Bazaar)',
+            border: UnderlineInputBorder(),
           ),
         ),
         const SizedBox(height: 8),
         TextField(
           controller: _dropController,
           decoration: const InputDecoration(
-            hintText: 'Drop Jagah (e.g. Dera Bugti)',
             prefixIcon: Icon(Icons.location_on, color: Colors.red),
-            isDense: true,
+            hintText: 'Drop-off Destination (e.g. Dera Bugti)',
+            border: UnderlineInputBorder(),
           ),
         ),
         const SizedBox(height: 8),
@@ -950,24 +977,26 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
           controller: _fareController,
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(
-            hintText: 'Apni Marzi ka Kiraya (PKR)',
-            prefixIcon: Icon(Icons.payments, color: Color(0xFFFFB300)),
-            isDense: true,
+            prefixIcon: Icon(Icons.payments_outlined, color: Color(0xFFFFB800)),
+            hintText: 'Offer Your Fare (PKR)',
+            border: InputBorder.none,
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         SizedBox(
           width: double.infinity,
+          height: 52,
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFFB300),
-              foregroundColor: Colors.black,
-              padding: const EdgeInsets.symmetric(vertical: 14),
+              backgroundColor: const Color(0xFFFFB800),
+              foregroundColor: Colors.black87,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              elevation: 0,
             ),
             onPressed: _requestRide,
             child: const Text(
-              'Sawari Request Bhejein',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              'Request a Ride',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
             ),
           ),
         ),
@@ -975,71 +1004,356 @@ class _HomeMapScreenState extends State<HomeMapScreen> {
     );
   }
 
-  Widget _buildDriverPanel() {
-    return SizedBox(
-      height: 220,
-      child: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('rides')
-            .where('status', isEqualTo: 'pending')
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-          final rides = snapshot.data!.docs;
-          if (rides.isEmpty) {
-            return const Center(child: Text('Abhi koi nayi sawari maujood nahi hai...'));
-          }
+  Widget _buildActiveRideTracker() {
+    return StreamBuilder<DocumentSnapshot>(
+      stream: FirebaseFirestore.instance.collection('rides').doc(_activeRideId).snapshots(),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator(color: Color(0xFFFFB800)));
+        }
+        final data = snapshot.data!.data() as Map<String, dynamic>?;
+        final status = data?['status'] ?? 'searching';
 
-          return ListView.builder(
-            itemCount: rides.length,
-            itemBuilder: (context, index) {
-              final ride = rides[index];
-              final data = ride.data() as Map<String, dynamic>;
-              final pLat = (data['pickupLat'] as num).toDouble();
-              final pLng = (data['pickupLng'] as num).toDouble();
+        if (status == 'accepted') {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _triggerDriverAcceptedAlert();
+          });
+        }
 
-              return Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  status == 'accepted' ? Icons.check_circle : Icons.search_rounded,
+                  color: status == 'accepted' ? Colors.green : const Color(0xFFFFB800),
+                  size: 32,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${data['pickup']} ➔ ${data['drop']}',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                        status == 'accepted'
+                            ? 'Driver is on the way!'
+                            : 'Searching for nearby drivers...',
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                       ),
-                      Text('${data['passengerName']} • Offer: PKR ${data['fare']}'),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton(
-                              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                              onPressed: () => _acceptRide(ride.id, pLat, pLng),
-                              child: const Text('Accept', style: TextStyle(color: Colors.white)),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: () => _showCounterOfferDialog(
-                                ride.id,
-                                data['fare'].toString(),
-                                pLat,
-                                pLng,
-                              ),
-                              child: const Text('Counter Offer'),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        '${data?['pickupAddress']} → ${data?['dropAddress']} • PKR ${data?['farePKR']}',
+                        style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
                       ),
                     ],
                   ),
                 ),
-              );
+              ],
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red,
+                  side: const BorderSide(color: Colors.red),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _cancelRide,
+                child: const Text('Cancel Ride', style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// ==========================================
+// 3. DRIVER HOME SCREEN (LIVE PICKUP ROUTE LINE + ENGLISH)
+// ==========================================
+class DriverHomeScreen extends StatefulWidget {
+  const DriverHomeScreen({super.key});
+
+  @override
+  State<DriverHomeScreen> createState() => _DriverHomeScreenState();
+}
+
+class _DriverHomeScreenState extends State<DriverHomeScreen> {
+  final MapController _mapController = MapController();
+  LatLng _driverLocation = const LatLng(28.6350, 69.1850);
+  LatLng? _passengerPickupLocation;
+  List<LatLng> _routePoints = [];
+  String? _acceptedRideId;
+  int _mapStyleIndex = 0;
+
+  final List> _mapStyles = [
+    {
+      'name': 'Modern Street',
+      'url': 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+    },
+    {
+      'name': 'Dark Mode',
+      'url': 'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
+    },
+    {
+      'name': 'Satellite',
+      'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    },
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _initDriverGPS();
+  }
+
+  Future<void> _initDriverGPS() async {
+    try {
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.whileInUse || permission == LocationPermission.always) {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: AndroidSettings(
+            accuracy: LocationAccuracy.high,
+            forceLocationManager: true,
+          ),
+        );
+        if (mounted) {
+          setState(() {
+            _driverLocation = LatLng(pos.latitude, pos.longitude);
+          });
+          _mapController.move(_driverLocation, 15.0);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Draw driving route line from Driver to Passenger Pickup using free OSRM API
+  Future<void> _fetchPickupRoute(LatLng destination) async {
+    setState(() {
+      _passengerPickupLocation = destination;
+      _routePoints = [_driverLocation, destination]; // Immediate straight line fallback
+    });
+
+    try {
+      final url = Uri.parse(
+        'https://router.project-osrm.org/route/v1/driving/'
+        '${_driverLocation.longitude},${_driverLocation.latitude};'
+        '${destination.longitude},${destination.latitude}?overview=full&geometries=geojson',
+      );
+      final response = await http.get(url).timeout(const Duration(seconds: 6));
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final coords = data['routes'][0]['geometry']['coordinates'] as List;
+        if (mounted) {
+          setState(() {
+            _routePoints = coords.map((c) => LatLng(c[1].toDouble(), c[0].toDouble())).toList();
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _acceptRide(String rideId, Map<String, dynamic> rideData) async {
+    final user = FirebaseAuth.instance.currentUser!;
+    await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
+      'status': 'accepted',
+      'driverId': user.uid,
+      'driverEmail': user.email ?? '',
+    });
+
+    final lat = (rideData['pickupLat'] ?? 28.6333).toDouble();
+    final lng = (rideData['pickupLng'] ?? 69.1833).toDouble();
+    final pickupPoint = LatLng(lat, lng);
+
+    setState(() {
+      _acceptedRideId = rideId;
+    });
+    await _fetchPickupRoute(pickupPoint);
+    _mapController.move(pickupPoint, 14.5);
+  }
+
+  Future<void> _completeRide() async {
+    if (_acceptedRideId == null) return;
+    await FirebaseFirestore.instance.collection('rides').doc(_acceptedRideId).update({
+      'status': 'completed',
+    });
+    setState(() {
+      _acceptedRideId = null;
+      _passengerPickupLocation = null;
+      _routePoints = [];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF141414),
+        title: const Text(
+          'BugtiCab • Driver Mode',
+          style: TextStyle(color: Color(0xFFFFB800), fontWeight: FontWeight.w800),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.layers_rounded, color: Colors.white),
+            onPressed: () {
+              setState(() {
+                _mapStyleIndex = (_mapStyleIndex + 1) % _mapStyles.length;
+              });
             },
-          );
-        },
+          ),
+          IconButton(
+            icon: const Icon(Icons.logout, color: Colors.white),
+            onPressed: () => FirebaseAuth.instance.signOut(),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Live Map with Route Line to Pickup
+          Expanded(
+            flex: 5,
+            child: FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: _driverLocation,
+                initialZoom: 14.5,
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: _mapStyles[_mapStyleIndex]['url']!,
+                  userAgentPackageName: 'com.farhanbugti.bugticab',
+                ),
+                if (_routePoints.isNotEmpty)
+                  PolylineLayer(
+                    polylines: [
+                      Polyline(
+                        points: _routePoints,
+                        strokeWidth: 5.5,
+                        color: const Color(0xFFFFB800),
+                        borderStrokeWidth: 2.0,
+                        borderColor: Colors.black87,
+                      ),
+                    ],
+                  ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: _driverLocation,
+                      width: 48,
+                      height: 48,
+                      child: const Icon(Icons.local_taxi, color: Colors.black87, size: 34),
+                    ),
+                    if (_passengerPickupLocation != null)
+                      Marker(
+                        point: _passengerPickupLocation!,
+                        width: 48,
+                        height: 48,
+                        child: const Icon(Icons.person_pin_circle, color: Colors.green, size: 40),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Incoming Ride Requests or Active Pickup Card
+          Expanded(
+            flex: 4,
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              color: Colors.white,
+              child: _acceptedRideId != null
+                  ? Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.navigation_rounded, color: Color(0xFFFFB800), size: 42),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Navigating to Passenger Pickup',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Follow the yellow route line on the map to reach your passenger.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.black54),
+                        ),
+                        const SizedBox(height: 18),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 50,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.green,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            ),
+                            onPressed: _completeRide,
+                            child: const Text('Complete Ride', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                          ),
+                        ),
+                      ],
+                    )
+                  : StreamBuilder<QuerySnapshot>(
+                      stream: FirebaseFirestore.instance
+                          .collection('rides')
+                          .where('status', isEqualTo: 'searching')
+                          .snapshots(),
+                      builder: (context, snapshot) {
+                        if (!snapshot.hasData) {
+                          return const Center(child: CircularProgressIndicator(color: Color(0xFFFFB800)));
+                        }
+                        final docs = snapshot.data!.docs;
+                        if (docs.isEmpty) {
+                          return const Center(
+                            child: Text(
+                              'No active ride requests right now.\nWaiting for passengers...',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.grey, fontSize: 15),
+                            ),
+                          );
+                        }
+                        return ListView.builder(
+                          itemCount: docs.length,
+                          itemBuilder: (context, index) {
+                            final doc = docs[index];
+                            final ride = doc.data() as Map<String, dynamic>;
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              child: ListTile(
+                                title: Text(
+                                  '${ride['pickupAddress']} → ${ride['dropAddress']}',
+                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                subtitle: Text(
+                                  'Offer: PKR ${ride['farePKR']}',
+                                  style: const TextStyle(color: Colors.green, fontWeight: FontWeight.w800),
+                                ),
+                                trailing: ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFFFFB800),
+                                    foregroundColor: Colors.black87,
+                                  ),
+                                  onPressed: () => _acceptRide(doc.id, ride),
+                                  child: const Text('Accept', style: TextStyle(fontWeight: FontWeight.bold)),
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ),
+        ],
       ),
     );
   }
