@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -87,7 +88,72 @@ class RoleRouterScreen extends StatelessWidget {
 }
 
 // ==========================================
-// 1. AUTH SCREEN (100% ENGLISH)
+// REAL 4-COLOR GOOGLE "G" LOGO WIDGET
+// ==========================================
+class GoogleRealLogo extends StatelessWidget {
+  final double size;
+  const GoogleRealLogo({super.key, this.size = 24});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _GoogleLogoPainter(),
+      ),
+    );
+  }
+}
+
+class _GoogleLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    final Offset center = Offset(w / 2, h / 2);
+    final double radius = w * 0.42;
+    final double strokeWidth = w * 0.18;
+
+    final Paint paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.butt;
+
+    final Rect rect = Rect.fromCircle(center: center, radius: radius);
+
+    // Red (Top)
+    paint.color = const Color(0xFFEA4335);
+    canvas.drawArc(rect, -math.pi * 0.80, math.pi * 0.62, false, paint);
+
+    // Yellow (Left)
+    paint.color = const Color(0xFFFBBC05);
+    canvas.drawArc(rect, math.pi * 0.78, math.pi * 0.42, false, paint);
+
+    // Green (Bottom)
+    paint.color = const Color(0xFF34A853);
+    canvas.drawArc(rect, math.pi * 0.22, math.pi * 0.56, false, paint);
+
+    // Blue (Right arc)
+    paint.color = const Color(0xFF4285F4);
+    canvas.drawArc(rect, -math.pi * 0.05, math.pi * 0.28, false, paint);
+
+    // Blue Horizontal Bar
+    final Paint barPaint = Paint()
+      ..color = const Color(0xFF4285F4)
+      ..style = PaintingStyle.fill;
+    canvas.drawRect(
+      Rect.fromLTWH(w * 0.50, h * 0.41, w * 0.42, strokeWidth),
+      barPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// ==========================================
+// 1. AUTH SCREEN (100% ENGLISH + GMAIL SIGN-UP & LOGIN)
 // ==========================================
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -130,15 +196,19 @@ class _AuthScreenState extends State<AuthScreen> {
     if (!doc.exists || _isSignUp) {
       await docRef.set({
         'uid': user.uid,
-        'name': name ?? user.displayName ?? 'BugtiCab User',
+        'name': (name != null && name.isNotEmpty) ? name : (user.displayName ?? 'BugtiCab User'),
         'email': user.email ?? '',
-        'phone': phone ?? user.phoneNumber ?? '',
+        'phone': (phone != null && phone.isNotEmpty) ? phone : (user.phoneNumber ?? ''),
         'role': _selectedRole,
         'vehicle': vehicle ?? '',
+        'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     } else {
-      await docRef.update({'role': _selectedRole});
+      await docRef.set({
+        'role': _selectedRole,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
     }
   }
 
@@ -244,10 +314,14 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  // Gmail Sign-Up & Sign-In (Works for both new & existing accounts)
   Future<void> _handleGoogleSignIn() async {
     setState(() => _isLoading = true);
     try {
-      final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
+      final GoogleSignIn googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+      // Sign out first so user can always choose their Gmail account cleanly
+      await googleSignIn.signOut();
+      final GoogleSignInAccount? googleUser = await googleSignIn.signIn();
       if (googleUser == null) {
         setState(() => _isLoading = false);
         return;
@@ -257,10 +331,17 @@ class _AuthScreenState extends State<AuthScreen> {
         accessToken: googleAuth.accessToken,
         idToken: googleAuth.idToken,
       );
-      final cred = await FirebaseAuth.instance.signInWithCredential(credential);
-      await _saveUserProfile(cred.user!);
+      final UserCredential cred = await FirebaseAuth.instance.signInWithCredential(credential);
+      if (cred.user != null) {
+        await _saveUserProfile(
+          cred.user!,
+          name: googleUser.displayName ?? cred.user!.displayName,
+        );
+      }
+    } on FirebaseAuthException catch (e) {
+      _showMessage('Gmail Auth Error: ${e.message ?? e.code}', isError: true);
     } catch (e) {
-      _showMessage('Google Sign-In failed: $e', isError: true);
+      _showMessage('Gmail Sign-In failed. Check Firebase Google Auth setup.', isError: true);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -605,21 +686,32 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 18),
 
+              // REAL 4-COLOR GOOGLE / GMAIL BUTTON
               SizedBox(
                 width: double.infinity,
                 height: 52,
-                child: OutlinedButton.icon(
+                child: OutlinedButton(
                   style: OutlinedButton.styleFrom(
                     backgroundColor: Colors.white,
-                    side: BorderSide(color: Colors.grey.shade300),
+                    side: BorderSide(color: Colors.grey.shade300, width: 1.3),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
-                  icon: const Icon(Icons.g_mobiledata_rounded, size: 32, color: Colors.blue),
-                  label: const Text(
-                    'Continue with Google',
-                    style: TextStyle(color: Colors.black87, fontSize: 16, fontWeight: FontWeight.w700),
-                  ),
                   onPressed: _isLoading ? null : _handleGoogleSignIn,
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      GoogleRealLogo(size: 24),
+                      SizedBox(width: 12),
+                      Text(
+                        'Continue with Google / Gmail',
+                        style: TextStyle(
+                          color: Color(0xFF1F1F1F),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -631,7 +723,7 @@ class _AuthScreenState extends State<AuthScreen> {
 }
 
 // ==========================================
-// 2. PASSENGER HOME SCREEN (NEW MAP + RING ALERT + ENGLISH)
+// 2. PASSENGER HOME SCREEN
 // ==========================================
 class PassengerHomeScreen extends StatefulWidget {
   const PassengerHomeScreen({super.key});
@@ -655,15 +747,15 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
   var _mapStyles = [
     {
       'name': 'Modern Street',
-      'url': 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+      'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     },
     {
-      'name': 'Dark Mode',
-      'url': 'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
-    },
-    {
-      'name': 'Satellite',
+      'name': 'Satellite HD',
       'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    },
+    {
+      'name': 'Topographic',
+      'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
     },
   ];
 
@@ -1037,7 +1129,7 @@ class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
 }
 
 // ==========================================
-// 3. DRIVER HOME SCREEN (LIVE PICKUP ROUTE LINE + ENGLISH)
+// 3. DRIVER HOME SCREEN
 // ==========================================
 class DriverHomeScreen extends StatefulWidget {
   const DriverHomeScreen({super.key});
@@ -1057,15 +1149,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   var _mapStyles = [
     {
       'name': 'Modern Street',
-      'url': 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+      'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     },
     {
-      'name': 'Dark Mode',
-      'url': 'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
-    },
-    {
-      'name': 'Satellite',
+      'name': 'Satellite HD',
       'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    },
+    {
+      'name': 'Topographic',
+      'url': 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
     },
   ];
 
