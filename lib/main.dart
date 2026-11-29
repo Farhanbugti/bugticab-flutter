@@ -1,11 +1,15 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'package:audioplayers/audioplayers.dart';
+import 'package:vibration/vibration.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -21,82 +25,59 @@ class BugtiCabApp extends StatelessWidget {
     return MaterialApp(
       title: 'BugtiCab',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
+      theme: ThemeData(
+        primarySwatch: Colors.amber,
         scaffoldBackgroundColor: const Color(0xFF121212),
-        primaryColor: const Color(0xFFFFC107),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFFFFC107),
-          secondary: Color(0xFFFFC107),
-          surface: Color(0xFF1E1E1E),
-        ),
+        brightness: Brightness.dark,
         appBarTheme: const AppBarTheme(
           backgroundColor: Color(0xFF1E1E1E),
-          foregroundColor: Color(0xFFFFC107),
-          elevation: 0,
+          foregroundColor: Colors.amber,
         ),
       ),
-      home: const AuthGate(),
-    );
-  }
-}
-
-class AuthGate extends StatelessWidget {
-  const AuthGate({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(
-              child: CircularProgressIndicator(color: Color(0xFFFFC107)),
-            ),
-          );
-        }
-        if (snapshot.hasData && snapshot.data != null) {
-          return RoleRouter(user: snapshot.data!);
-        }
-        return const AuthScreen();
-      },
+      home: StreamBuilder<User?>(
+        stream: FirebaseAuth.instance.authStateChanges(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator(color: Colors.amber)),
+            );
+          }
+          if (snapshot.hasData && snapshot.data != null) {
+            return RoleRouter(uid: snapshot.data!.uid);
+          }
+          return const AuthScreen();
+        },
+      ),
     );
   }
 }
 
 class RoleRouter extends StatelessWidget {
-  final User user;
-  const RoleRouter({super.key, required this.user});
+  final String uid;
+  const RoleRouter({super.key, required this.uid});
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<DocumentSnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .snapshots(),
+    return FutureBuilder<DocumentSnapshot>(
+      future: FirebaseFirestore.instance.collection('users').doc(uid).get(),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (!snapshot.hasData) {
           return const Scaffold(
-            body: Center(
-              child: CircularProgressIndicator(color: Color(0xFFFFC107)),
-            ),
+            body: Center(child: CircularProgressIndicator(color: Colors.amber)),
           );
         }
-        if (!snapshot.hasData || !snapshot.data!.exists) {
-          return CompleteProfileScreen(user: user);
-        }
-        final profile = snapshot.data!.data() as Map<String, dynamic>;
-        final role = profile['role'] ?? 'passenger';
+        final data = snapshot.data!.data() as Map<String, dynamic>?;
+        final role = data?['role'] ?? 'sawari';
         if (role == 'driver') {
-          return DriverHomeScreen(user: user, profile: profile);
+          return DriverHomeScreen(userData: data ?? {});
         }
-        return PassengerHomeScreen(user: user, profile: profile);
+        return SawariHomeScreen(userData: data ?? {});
       },
     );
   }
 }
 
+// ==================== AUTH SCREEN (LOGIN & SIGNUP) ====================
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
 
@@ -105,1562 +86,800 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  bool _isLogin = false;
-  bool _isDriver = false;
-  bool _loading = false;
-  bool _hidePassword = true;
+  bool isLogin = true;
+  String selectedRole = 'sawari';
+  final _nameController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _carController = TextEditingController();
+  bool isLoading = false;
 
-  final _nameCtrl = TextEditingController();
-  final _phoneCtrl = TextEditingController();
-  final _cityCtrl = TextEditingController(text: 'Dera Bugti');
-  final _addressCtrl = TextEditingController();
-  final _carModelCtrl = TextEditingController();
-  final _carColorCtrl = TextEditingController();
-  final _carPlateCtrl = TextEditingController();
-  final _emailCtrl = TextEditingController();
-  final _passwordCtrl = TextEditingController();
-
-  void _showMsg(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  String _phoneToEmail(String phone) {
+    final clean = phone.replaceAll(RegExp(r'\D'), '');
+    return '$clean@bugticab.app';
   }
 
-  Future<void> _submitEmailAuth() async {
-    final email = _emailCtrl.text.trim();
-    final password = _passwordCtrl.text.trim();
+  Future<void> _submit() async {
+    final phone = _phoneController.text.trim();
+    final password = _passwordController.text.trim();
+    final name = _nameController.text.trim();
+    final car = _carController.text.trim();
 
-    if (_isLogin) {
-      if (email.isEmpty || password.isEmpty) {
-        _showMsg('Please enter your email and password.');
-        return;
-      }
-      setState(() => _loading = true);
-      try {
+    if (phone.isEmpty || password.length < 6) {
+      _showMsg('Phone number aur kam az kam 6 hindson ka password likhein');
+      return;
+    }
+
+    setState(() => isLoading = true);
+    try {
+      final email = _phoneToEmail(phone);
+      if (isLogin) {
         await FirebaseAuth.instance.signInWithEmailAndPassword(
           email: email,
           password: password,
         );
-      } catch (e) {
-        _showMsg('Login failed: $e');
-      } finally {
-        if (mounted) setState(() => _loading = false);
+      } else {
+        if (name.isEmpty) {
+          _showMsg('Apna naam likhein');
+          setState(() => isLoading = false);
+          return;
+        }
+        final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(cred.user!.uid)
+            .set({
+          'name': name,
+          'phone': phone,
+          'role': selectedRole,
+          'car': selectedRole == 'driver' ? (car.isEmpty ? 'Taxi Car' : car) : '',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       }
-      return;
-    }
-
-    if (_nameCtrl.text.trim().isEmpty ||
-        _phoneCtrl.text.trim().isEmpty ||
-        _cityCtrl.text.trim().isEmpty ||
-        _addressCtrl.text.trim().isEmpty ||
-        email.isEmpty ||
-        password.length < 6) {
-      _showMsg('Please fill all required fields (password min 6 characters).');
-      return;
-    }
-
-    if (_isDriver &&
-        (_carModelCtrl.text.trim().isEmpty ||
-            _carColorCtrl.text.trim().isEmpty ||
-            _carPlateCtrl.text.trim().isEmpty)) {
-      _showMsg('Car model, color, and number plate are required for drivers.');
-      return;
-    }
-
-    setState(() => _loading = true);
-    try {
-      final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
-        email: email,
-        password: password,
-      );
-      await cred.user?.updateDisplayName(_nameCtrl.text.trim());
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(cred.user!.uid)
-          .set({
-        'uid': cred.user!.uid,
-        'role': _isDriver ? 'driver' : 'passenger',
-        'name': _nameCtrl.text.trim(),
-        'phone': _phoneCtrl.text.trim(),
-        'city': _cityCtrl.text.trim(),
-        'address': _addressCtrl.text.trim(),
-        'carModel': _isDriver ? _carModelCtrl.text.trim() : '',
-        'carColor': _isDriver ? _carColorCtrl.text.trim() : '',
-        'carPlate': _isDriver ? _carPlateCtrl.text.trim().toUpperCase() : '',
-        'email': email,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-    } catch (e) {
-      _showMsg('Sign up failed: $e');
+    } on FirebaseAuthException catch (e) {
+      _showMsg(e.message ?? 'Authentication error');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() => isLoading = false);
     }
   }
 
-  Future<void> _signInWithGoogle() async {
-    setState(() => _loading = true);
-    try {
-      await FirebaseAuth.instance.signInWithProvider(GoogleAuthProvider());
-    } catch (e) {
-      _showMsg('Google Sign-In failed: $e');
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  void _openPhoneOtpDialog() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const PhoneOtpScreen()),
-    );
+  void _showMsg(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            const SizedBox(height: 10),
-            Center(
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E1E1E),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFFFC107), width: 2),
-                ),
-                child: const Icon(
-                  Icons.local_taxi_rounded,
-                  size: 48,
-                  color: Color(0xFFFFC107),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            const Center(
-              child: Text(
-                'BugtiCab',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFFFFC107),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () => setState(() => _isLogin = false),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: !_isLogin
-                          ? const Color(0xFFFFC107)
-                          : const Color(0xFF1E1E1E),
-                      foregroundColor: !_isLogin ? Colors.black : Colors.white,
-                    ),
-                    child: const Text(
-                      'Sign Up',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () => setState(() => _isLogin = true),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _isLogin
-                          ? const Color(0xFFFFC107)
-                          : const Color(0xFF1E1E1E),
-                      foregroundColor: _isLogin ? Colors.black : Colors.white,
-                    ),
-                    child: const Text(
-                      'Log In',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            if (!_isLogin) ...[
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 30),
+              const Icon(Icons.local_taxi, size: 72, color: Colors.amber),
+              const SizedBox(height: 12),
               const Text(
-                'Choose Account Type',
+                'BugtiCab',
+                textAlign: TextAlign.center,
                 style: TextStyle(
+                  fontSize: 32,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFFFFC107),
+                  color: Colors.amber,
                 ),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: _RoleCard(
-                      label: 'Passenger',
-                      icon: Icons.person_rounded,
-                      selected: !_isDriver,
-                      onTap: () => setState(() => _isDriver = false),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _RoleCard(
-                      label: 'Driver',
-                      icon: Icons.local_taxi_rounded,
-                      selected: _isDriver,
-                      onTap: () => setState(() => _isDriver = true),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              _inputField(_nameCtrl, 'Full Name', Icons.person_outline),
-              _inputField(
-                _phoneCtrl,
-                'Phone / WhatsApp Number',
-                Icons.phone,
-                keyboard: TextInputType.phone,
-              ),
-              _inputField(_cityCtrl, 'City', Icons.location_city),
-              _inputField(_addressCtrl, 'Address', Icons.home_outlined),
-              if (_isDriver) ...[
-                _inputField(
-                  _carModelCtrl,
-                  'Car Model (e.g. Toyota Corolla)',
-                  Icons.directions_car,
-                ),
-                _inputField(
-                  _carColorCtrl,
-                  'Car Color (e.g. White)',
-                  Icons.color_lens_outlined,
-                ),
-                _inputField(
-                  _carPlateCtrl,
-                  'Car Number Plate (e.g. DB-123)',
-                  Icons.confirmation_number_outlined,
-                ),
-              ],
-            ],
-            _inputField(
-              _emailCtrl,
-              'Email Address',
-              Icons.email_outlined,
-              keyboard: TextInputType.emailAddress,
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: TextField(
-                controller: _passwordCtrl,
-                obscureText: _hidePassword,
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  prefixIcon: const Icon(Icons.lock_outline),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      _hidePassword ? Icons.visibility_off : Icons.visibility,
-                    ),
-                    onPressed: () =>
-                        setState(() => _hidePassword = !_hidePassword),
-                  ),
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-            ),
-            SizedBox(
-              height: 50,
-              child: ElevatedButton(
-                onPressed: _loading ? null : _submitEmailAuth,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFFC107),
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: _loading
-                    ? const CircularProgressIndicator(color: Colors.black)
-                    : Text(
-                        _isLogin ? 'Log In' : 'Create Account',
-                        style: const TextStyle(
-                          fontSize: 16,
+              const SizedBox(height: 30),
+              if (!isLogin) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: ChoiceChip(
+                        label: const Center(child: Text('Sawari')),
+                        selected: selectedRole == 'sawari',
+                        selectedColor: Colors.amber,
+                        labelStyle: TextStyle(
+                          color: selectedRole == 'sawari' ? Colors.black : Colors.white,
                           fontWeight: FontWeight.bold,
                         ),
+                        onSelected: (_) => setState(() => selectedRole = 'sawari'),
                       ),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 14),
-              child: Row(
-                children: [
-                  Expanded(child: Divider()),
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10),
-                    child: Text('OR', style: TextStyle(color: Colors.grey)),
-                  ),
-                  Expanded(child: Divider()),
-                ],
-              ),
-            ),
-            SizedBox(
-              height: 50,
-              child: ElevatedButton(
-                onPressed: _loading ? null : _signInWithGoogle,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: Colors.black87,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _GoogleLogo(),
-                    SizedBox(width: 12),
-                    Text(
-                      'Continue with Google',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ChoiceChip(
+                        label: const Center(child: Text('Taxi Driver')),
+                        selected: selectedRole == 'driver',
+                        selectedColor: Colors.amber,
+                        labelStyle: TextStyle(
+                          color: selectedRole == 'driver' ? Colors.black : Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        onSelected: (_) => setState(() => selectedRole = 'driver'),
                       ),
                     ),
                   ],
                 ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 50,
-              child: OutlinedButton.icon(
-                onPressed: _loading ? null : _openPhoneOtpDialog,
-                icon: const Icon(Icons.sms_outlined, color: Color(0xFFFFC107)),
-                label: const Text(
-                  'Continue with Phone (OTP)',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFFFC107),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _nameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Mukammal Naam',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.person),
                   ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: Color(0xFFFFC107)),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                const SizedBox(height: 14),
+                if (selectedRole == 'driver') ...[
+                  TextField(
+                    controller: _carController,
+                    decoration: const InputDecoration(
+                      labelText: 'Gaadi ka Model aur Number (e.g. Mehran ABC-123)',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.directions_car),
+                    ),
                   ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class PhoneOtpScreen extends StatefulWidget {
-  const PhoneOtpScreen({super.key});
-
-  @override
-  State<PhoneOtpScreen> createState() => _PhoneOtpScreenState();
-}
-
-class _PhoneOtpScreenState extends State<PhoneOtpScreen> {
-  final _phoneCtrl = TextEditingController();
-  final _otpCtrl = TextEditingController();
-  String? _verificationId;
-  bool _loading = false;
-
-  String _formatPhone(String raw) {
-    final clean = raw.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (clean.startsWith('0')) {
-      return '+92${clean.substring(1)}';
-    }
-    if (!clean.startsWith('+')) {
-      return '+92$clean';
-    }
-    return clean;
-  }
-
-  Future<void> _sendOtp() async {
-    final phone = _formatPhone(_phoneCtrl.text.trim());
-    if (phone.length < 10) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid phone number.')),
-      );
-      return;
-    }
-    setState(() => _loading = true);
-    await FirebaseAuth.instance.verifyPhoneNumber(
-      phoneNumber: phone,
-      verificationCompleted: (PhoneAuthCredential credential) async {
-        await FirebaseAuth.instance.signInWithCredential(credential);
-        if (mounted) Navigator.pop(context);
-      },
-      verificationFailed: (FirebaseAuthException e) {
-        if (mounted) {
-          setState(() => _loading = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('OTP failed: ${e.message}')),
-          );
-        }
-      },
-      codeSent: (String verificationId, int? resendToken) {
-        if (mounted) {
-          setState(() {
-            _verificationId = verificationId;
-            _loading = false;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('OTP sent! Check your SMS.')),
-          );
-        }
-      },
-      codeAutoRetrievalTimeout: (String verificationId) {
-        _verificationId = verificationId;
-      },
-    );
-  }
-
-  Future<void> _verifyOtp() async {
-    if (_verificationId == null || _otpCtrl.text.trim().length < 6) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter the 6-digit OTP code.')),
-      );
-      return;
-    }
-    setState(() => _loading = true);
-    try {
-      final cred = PhoneAuthProvider.credential(
-        verificationId: _verificationId!,
-        smsCode: _otpCtrl.text.trim(),
-      );
-      await FirebaseAuth.instance.signInWithCredential(cred);
-      if (mounted) Navigator.pop(context);
-    } catch (e) {
-      if (mounted) {
-        setState(() => _loading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Invalid OTP: $e')),
-        );
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Phone OTP Sign In')),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Enter your mobile number to receive a 6-digit OTP code.',
-              style: TextStyle(color: Colors.grey),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _phoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'Phone Number (e.g. 03001234567)',
-                prefixIcon: Icon(Icons.phone),
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (_verificationId != null) ...[
+                  const SizedBox(height: 14),
+                ],
+              ],
               TextField(
-                controller: _otpCtrl,
-                keyboardType: TextInputType.number,
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
                 decoration: const InputDecoration(
-                  labelText: '6-Digit OTP Code',
-                  prefixIcon: Icon(Icons.lock_clock),
+                  labelText: 'Mobile Number (03xx...)',
                   border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.phone),
                 ),
               ),
-              const SizedBox(height: 12),
-            ],
-            SizedBox(
-              height: 50,
-              child: ElevatedButton(
-                onPressed: _loading
-                    ? null
-                    : (_verificationId == null ? _sendOtp : _verifyOtp),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFFC107),
-                  foregroundColor: Colors.black,
+              const SizedBox(height: 14),
+              TextField(
+                controller: _passwordController,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Password',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.lock),
                 ),
-                child: _loading
+              ),
+              const SizedBox(height: 24),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.amber,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                ),
+                onPressed: isLoading ? null : _submit,
+                child: isLoading
                     ? const CircularProgressIndicator(color: Colors.black)
                     : Text(
-                        _verificationId == null ? 'Send OTP' : 'Verify & Continue',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
+                        isLogin ? 'Sign In' : 'Create Account',
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                       ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class CompleteProfileScreen extends StatefulWidget {
-  final User user;
-  const CompleteProfileScreen({super.key, required this.user});
-
-  @override
-  State<CompleteProfileScreen> createState() => _CompleteProfileScreenState();
-}
-
-class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
-  bool _isDriver = false;
-  bool _saving = false;
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _phoneCtrl;
-  final _cityCtrl = TextEditingController(text: 'Dera Bugti');
-  final _addressCtrl = TextEditingController();
-  final _carModelCtrl = TextEditingController();
-  final _carColorCtrl = TextEditingController();
-  final _carPlateCtrl = TextEditingController();
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.user.displayName ?? '');
-    _phoneCtrl = TextEditingController(text: widget.user.phoneNumber ?? '');
-  }
-
-  Future<void> _saveProfile() async {
-    if (_nameCtrl.text.trim().isEmpty ||
-        _phoneCtrl.text.trim().isEmpty ||
-        _cityCtrl.text.trim().isEmpty ||
-        _addressCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please fill all required fields.')),
-      );
-      return;
-    }
-    if (_isDriver &&
-        (_carModelCtrl.text.trim().isEmpty ||
-            _carColorCtrl.text.trim().isEmpty ||
-            _carPlateCtrl.text.trim().isEmpty)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Car model, color, and number plate are required for drivers.'),
-        ),
-      );
-      return;
-    }
-
-    setState(() => _saving = true);
-    await FirebaseFirestore.instance
-        .collection('users')
-        .doc(widget.user.uid)
-        .set({
-      'uid': widget.user.uid,
-      'role': _isDriver ? 'driver' : 'passenger',
-      'name': _nameCtrl.text.trim(),
-      'phone': _phoneCtrl.text.trim(),
-      'city': _cityCtrl.text.trim(),
-      'address': _addressCtrl.text.trim(),
-      'carModel': _isDriver ? _carModelCtrl.text.trim() : '',
-      'carColor': _isDriver ? _carColorCtrl.text.trim() : '',
-      'carPlate': _isDriver ? _carPlateCtrl.text.trim().toUpperCase() : '',
-      'email': widget.user.email ?? '',
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Complete Your Profile'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.logout),
-            onPressed: () => FirebaseAuth.instance.signOut(),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const Text(
-            'Are you signing up as a Passenger or Driver?',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Color(0xFFFFC107),
-              fontSize: 15,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _RoleCard(
-                  label: 'Passenger',
-                  icon: Icons.person_rounded,
-                  selected: !_isDriver,
-                  onTap: () => setState(() => _isDriver = false),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _RoleCard(
-                  label: 'Driver',
-                  icon: Icons.local_taxi_rounded,
-                  selected: _isDriver,
-                  onTap: () => setState(() => _isDriver = true),
+              TextButton(
+                onPressed: () => setState(() => isLogin = !isLogin),
+                child: Text(
+                  isLogin
+                      ? 'Naya account banayein (Sign Up)'
+                      : 'Pehle se account hai? Sign In karein',
+                  style: const TextStyle(color: Colors.amber),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          _inputField(_nameCtrl, 'Full Name', Icons.person_outline),
-          _inputField(
-            _phoneCtrl,
-            'Phone / WhatsApp Number',
-            Icons.phone,
-            keyboard: TextInputType.phone,
-          ),
-          _inputField(_cityCtrl, 'City', Icons.location_city),
-          _inputField(_addressCtrl, 'Address', Icons.home_outlined),
-          if (_isDriver) ...[
-            _inputField(
-              _carModelCtrl,
-              'Car Model (e.g. Toyota Corolla)',
-              Icons.directions_car,
-            ),
-            _inputField(
-              _carColorCtrl,
-              'Car Color (e.g. White)',
-              Icons.color_lens_outlined,
-            ),
-            _inputField(
-              _carPlateCtrl,
-              'Car Number Plate (e.g. DB-123)',
-              Icons.confirmation_number_outlined,
-            ),
-          ],
-          const SizedBox(height: 6),
-          SizedBox(
-            height: 50,
-            child: ElevatedButton(
-              onPressed: _saving ? null : _saveProfile,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFC107),
-                foregroundColor: Colors.black,
-              ),
-              child: _saving
-                  ? const CircularProgressIndicator(color: Colors.black)
-                  : const Text(
-                      'Save & Continue',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class PassengerHomeScreen extends StatefulWidget {
-  final User user;
-  final Map<String, dynamic> profile;
-  const PassengerHomeScreen({
-    super.key,
-    required this.user,
-    required this.profile,
-  });
+// ==================== SAWARI HOME SCREEN ====================
+class SawariHomeScreen extends StatefulWidget {
+  final Map<String, dynamic> userData;
+  const SawariHomeScreen({super.key, required this.userData});
 
   @override
-  State<PassengerHomeScreen> createState() => _PassengerHomeScreenState();
+  State<SawariHomeScreen> createState() => _SawariHomeScreenState();
 }
 
-class _PassengerHomeScreenState extends State<PassengerHomeScreen> {
-  LatLng _currentLocation = const LatLng(28.6315, 69.1856);
-  final _pickupCtrl = TextEditingController();
-  final _dropoffCtrl = TextEditingController();
-  final _fareCtrl = TextEditingController();
+class _SawariHomeScreenState extends State<SawariHomeScreen> {
+  final MapController _mapController = MapController();
+  LatLng _pickupPoint = const LatLng(28.6453, 69.1830); // Default Sui
+  LatLng? _dropoffPoint;
+  List<LatLng> _routePoints = [];
+  bool _selectingDropoff = false;
+
+  final _pickupText = TextEditingController(text: 'Current GPS Location');
+  final _dropText = TextEditingController();
+  final _fareController = TextEditingController(text: '250');
+
+  String? _activeRideId;
+  StreamSubscription<DocumentSnapshot>? _rideSub;
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  bool _alertShown = false;
 
   @override
   void initState() {
     super.initState();
-    _fetchLocation();
+    _initLocation();
   }
 
-  Future<void> _fetchLocation() async {
+  @override
+  void dispose() {
+    _rideSub?.cancel();
+    _audioPlayer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initLocation() async {
+    LocationPermission perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) {
+      perm = await Geolocator.requestPermission();
+    }
+    if (perm == LocationPermission.whileInUse || perm == LocationPermission.always) {
+      final pos = await Geolocator.getCurrentPosition();
+      setState(() {
+        _pickupPoint = LatLng(pos.latitude, pos.longitude);
+      });
+      _mapController.move(_pickupPoint, 15);
+    }
+  }
+
+  Future<void> _fetchRoute(LatLng start, LatLng end) async {
+    final url = Uri.parse(
+      'https://router.project-osrm.org/route/v1/driving/${start.longitude},${start.latitude};${end.longitude},${end.latitude}?overview=full&geometries=geojson',
+    );
     try {
-      var perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.always ||
-          perm == LocationPermission.whileInUse) {
-        final pos = await Geolocator.getCurrentPosition();
-        if (mounted) {
-          setState(() {
-            _currentLocation = LatLng(pos.latitude, pos.longitude);
-          });
-        }
+      final res = await http.get(url);
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final coords = data['routes'][0]['geometry']['coordinates'] as List<dynamic>;
+        setState(() {
+          _routePoints = coords
+              .map((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
+              .toList();
+        });
       }
     } catch (_) {}
   }
 
   Future<void> _requestRide() async {
-    if (_pickupCtrl.text.trim().isEmpty ||
-        _dropoffCtrl.text.trim().isEmpty ||
-        _fareCtrl.text.trim().isEmpty) {
+    if (_dropoffPoint == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter pickup, drop-off, and fare.')),
+        const SnackBar(content: Text('Map par tap kar ke manzil (Drop-off) chunein')),
       );
       return;
     }
 
-    await FirebaseFirestore.instance.collection('rides').add({
-      'passengerId': widget.user.uid,
-      'passengerName': widget.profile['name'] ?? 'Passenger',
-      'passengerPhone': widget.profile['phone'] ?? '',
-      'passengerCity': widget.profile['city'] ?? '',
-      'pickup': _pickupCtrl.text.trim(),
-      'dropoff': _dropoffCtrl.text.trim(),
-      'fare': _fareCtrl.text.trim(),
-      'status': 'open',
+    final uid = FirebaseAuth.instance.currentUser!.uid;
+    final docRef = await FirebaseFirestore.instance.collection('rides').add({
+      'sawariId': uid,
+      'sawariName': widget.userData['name'] ?? 'Sawari',
+      'sawariPhone': widget.userData['phone'] ?? '',
+      'pickupLat': _pickupPoint.latitude,
+      'pickupLng': _pickupPoint.longitude,
+      'pickupLabel': _pickupText.text,
+      'dropLat': _dropoffPoint!.latitude,
+      'dropLng': _dropoffPoint!.longitude,
+      'dropLabel': _dropText.text.isEmpty ? 'Selected Map Pin' : _dropText.text,
+      'fare': int.tryParse(_fareController.text) ?? 250,
+      'status': 'pending',
       'createdAt': FieldValue.serverTimestamp(),
     });
 
-    _pickupCtrl.clear();
-    _dropoffCtrl.clear();
-    _fareCtrl.clear();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ride requested! Waiting for drivers.')),
+    setState(() {
+      _activeRideId = docRef.id;
+      _alertShown = false;
+    });
+
+    _listenToRide(docRef.id);
+  }
+
+  void _listenToRide(String rideId) {
+    _rideSub?.cancel();
+    _rideSub = FirebaseFirestore.instance
+        .collection('rides')
+        .doc(rideId)
+        .snapshots()
+        .listen((doc) async {
+      if (!doc.exists) return;
+      final data = doc.data()!;
+      if (data['status'] == 'accepted' && !_alertShown) {
+        _alertShown = true;
+        _triggerRingingAlert(data);
+      }
+    });
+  }
+
+  Future<void> _triggerRingingAlert(Map<String, dynamic> rideData) async {
+    // Ringing sound + vibration
+    try {
+      if (await Vibration.hasVibrator() ?? false) {
+        Vibration.vibrate(pattern: [500, 1000, 500, 1000, 500, 1000]);
+      }
+      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+      await _audioPlayer.play(
+        UrlSource('https://actions.google.com/sounds/v1/alarms/digital_watch_alarm_long.ogg'),
       );
+    } catch (_) {}
+
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Colors.amber, width: 2),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.notifications_active, color: Colors.amber, size: 30),
+            SizedBox(width: 10),
+            Text('Ride Accepted!', style: TextStyle(color: Colors.amber)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Driver: ${rideData['driverName'] ?? 'Driver'}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Text('Gaadi: ${rideData['driverCar'] ?? 'Taxi'}'),
+            Text('Phone: ${rideData['driverPhone'] ?? ''}'),
+            const SizedBox(height: 10),
+            const Text('Driver aap ke pickup point ki taraf aa raha hai!',
+                style: TextStyle(color: Colors.greenAccent)),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black),
+            onPressed: () {
+              _audioPlayer.stop();
+              Vibration.cancel();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Theek Hai (Stop Ring)', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _cancelRide() async {
+    _audioPlayer.stop();
+    Vibration.cancel();
+    if (_activeRideId != null) {
+      await FirebaseFirestore.instance.collection('rides').doc(_activeRideId).update({
+        'status': 'cancelled',
+      });
+    }
+    setState(() {
+      _activeRideId = null;
+      _alertShown = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('BugtiCab - Sawari'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.my_location),
+            onPressed: _initLocation,
+          ),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: () => FirebaseAuth.instance.signOut(),
+          ),
+        ],
+      ),
+      body: Stack(
+        children: [
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: _pickupPoint,
+              initialZoom: 15,
+              onTap: (tapPos, latLng) {
+                setState(() {
+                  if (_selectingDropoff) {
+                    _dropoffPoint = latLng;
+                    _dropText.text =
+                        '${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)}';
+                  } else {
+                    _pickupPoint = latLng;
+                    _pickupText.text =
+                        '${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)}';
+                  }
+                });
+                if (_dropoffPoint != null) {
+                  _fetchRoute(_pickupPoint, _dropoffPoint!);
+                }
+              },
+            ),
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.bugticab.app',
+              ),
+              if (_routePoints.isNotEmpty)
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: _routePoints,
+                      strokeWidth: 5.0,
+                      color: Colors.amber,
+                    ),
+                  ],
+                ),
+              MarkerLayer(
+                markers: [
+                  Marker(
+                    point: _pickupPoint,
+                    width: 45,
+                    height: 45,
+                    child: const Icon(Icons.person_pin_circle, color: Colors.green, size: 42),
+                  ),
+                  if (_dropoffPoint != null)
+                    Marker(
+                      point: _dropoffPoint!,
+                      width: 45,
+                      height: 45,
+                      child: const Icon(Icons.location_on, color: Colors.red, size: 42),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          Positioned(
+            top: 10,
+            left: 12,
+            right: 12,
+            child: Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: !_selectingDropoff ? Colors.green : Colors.grey[850],
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.trip_origin),
+                    label: const Text('1. Tap Pickup'),
+                    onPressed: () => setState(() => _selectingDropoff = false),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _selectingDropoff ? Colors.red : Colors.grey[850],
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.flag),
+                    label: const Text('2. Tap Manzil'),
+                    onPressed: () => setState(() => _selectingDropoff = true),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: const BoxDecoration(
+                color: Color(0xFF1E1E1E),
+                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              child: _activeRideId != null
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(color: Colors.amber),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Ride Request Bhej Di Gayi Hai... Driver ka intezar karein',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 10),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                          onPressed: _cancelRide,
+                          child: const Text('Ride Cancel Karein', style: TextStyle(color: Colors.white)),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          controller: _dropText,
+                          decoration: const InputDecoration(
+                            labelText: 'Manzil (Map par tap karein ya likhein)',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _fareController,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Apna Kiraya (PKR)',
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                  prefixText: 'Rs. ',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber,
+                                foregroundColor: Colors.black,
+                                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                              ),
+                              onPressed: _requestRide,
+                              child: const Text('Find Driver', style: TextStyle(fontWeight: FontWeight.bold)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ==================== DRIVER HOME SCREEN ====================
+class DriverHomeScreen extends StatefulWidget {
+  final Map<String, dynamic> userData;
+  const DriverHomeScreen({super.key, required this.userData});
+
+  @override
+  State<DriverHomeScreen> createState() => _DriverHomeScreenState();
+}
+
+class _DriverHomeScreenState extends State<DriverHomeScreen> {
+  final MapController _mapController = MapController();
+  LatLng _driverLocation = const LatLng(28.6453, 69.1830);
+  LatLng? _sawariPickupPoint;
+  List<LatLng> _pickupRoutePoints = [];
+  Map<String, dynamic>? _acceptedRide;
+
+  @override
+  void initState() {
+    super.initState();
+    _trackDriverLocation();
+  }
+
+  Future<void> _trackDriverLocation() async {
+    LocationPermission perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) {
+      perm = await Geolocator.requestPermission();
+    }
+    if (perm == LocationPermission.whileInUse || perm == LocationPermission.always) {
+      final pos = await Geolocator.getCurrentPosition();
+      setState(() {
+        _driverLocation = LatLng(pos.latitude, pos.longitude);
+      });
+      _mapController.move(_driverLocation, 15);
     }
   }
 
-  Future<void> _completeRide(String rideId) async {
-    await FirebaseFirestore.instance
-        .collection('rides')
-        .doc(rideId)
-        .update({'status': 'completed'});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          children: [
-            const Icon(Icons.person_rounded, size: 22),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('BugtiCab Passenger',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                Text(
-                  '${widget.profile['name']} • ${widget.profile['city']}',
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
-              ],
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.account_circle),
-            onPressed: () => _showProfileDialog(context, widget.profile),
-          ),
-          IconButton(
-            icon: const Icon(Icons.logout),
-            onPressed: () => FirebaseAuth.instance.signOut(),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
-          SizedBox(
-            height: 170,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: FlutterMap(
-                options: MapOptions(
-                  initialCenter: _currentLocation,
-                  initialZoom: 14,
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.example.bugticab',
-                  ),
-                  MarkerLayer(
-                    markers: [
-                      Marker(
-                        point: _currentLocation,
-                        width: 44,
-                        height: 44,
-                        child: const Icon(
-                          Icons.person_pin_circle_rounded,
-                          color: Color(0xFFFFC107),
-                          size: 42,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _pickupCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Pickup Location',
-              prefixIcon: Icon(Icons.my_location, color: Color(0xFFFFC107)),
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _dropoffCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Drop-off Location',
-              prefixIcon: Icon(Icons.location_on, color: Colors.redAccent),
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _fareCtrl,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Offer Fare (PKR)',
-              prefixIcon: Icon(Icons.payments_rounded, color: Colors.greenAccent),
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 48,
-            child: ElevatedButton.icon(
-              onPressed: _requestRide,
-              icon: const Icon(Icons.local_taxi_rounded),
-              label: const Text(
-                'Request Ride',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFC107),
-                foregroundColor: Colors.black,
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          const Text(
-            'Your Active Rides',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: Color(0xFFFFC107),
-            ),
-          ),
-          const SizedBox(height: 8),
-          StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
-                .collection('rides')
-                .where('passengerId', isEqualTo: widget.user.uid)
-                .snapshots(),
-            builder: (context, snapshot) {
-              if (!snapshot.hasData) return const SizedBox.shrink();
-              final docs = snapshot.data!.docs.where((d) {
-                final s = (d.data() as Map<String, dynamic>)['status'];
-                return s == 'open' || s == 'accepted';
-              }).toList();
-              if (docs.isEmpty) {
-                return const Text(
-                  'No active ride right now.',
-                  style: TextStyle(color: Colors.grey),
-                );
-              }
-              return Column(
-                children: docs.map((doc) {
-                  final data = doc.data() as Map<String, dynamic>;
-                  final status = data['status'] ?? 'open';
-                  final driverName = data['driverName'] ?? 'Driver';
-                  final driverPhone = data['driverPhone'] ?? '';
-                  final carModel = data['driverCarModel'] ?? '';
-                  final carColor = data['driverCarColor'] ?? '';
-                  final carPlate = data['driverCarPlate'] ?? '';
-                  return Card(
-                    color: const Color(0xFF1E1E1E),
-                    margin: const EdgeInsets.only(bottom: 10),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.local_taxi_rounded,
-                                  color: Color(0xFFFFC107)),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  '${data['pickup']} -> ${data['dropoff']}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                              Text(
-                                'PKR ${data['fare']}',
-                                style: const TextStyle(
-                                  color: Color(0xFFFFC107),
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            status == 'open'
-                                ? 'Status: Searching for drivers...'
-                                : 'Driver: $driverName ($carColor $carModel • $carPlate)',
-                            style: TextStyle(
-                              color: status == 'open'
-                                  ? Colors.orangeAccent
-                                  : Colors.greenAccent,
-                            ),
-                          ),
-                          if (status == 'accepted') ...[
-                            const SizedBox(height: 10),
-                            _ActionButtons(
-                              rideId: doc.id,
-                              chatTitle: 'Chat with $driverName',
-                              otherPhone: driverPhone,
-                              senderName: widget.profile['name'] ?? 'Passenger',
-                              onComplete: () => _completeRide(doc.id),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  );
-                }).toList(),
-              );
-            },
-          ),
-        ],
-      ),
+  Future<void> _drawPickupRoute(LatLng driverPos, LatLng sawariPos) async {
+    final url = Uri.parse(
+      'https://router.project-osrm.org/route/v1/driving/${driverPos.longitude},${driverPos.latitude};${sawariPos.longitude},${sawariPos.latitude}?overview=full&geometries=geojson',
     );
+    try {
+      final res = await http.get(url);
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final coords = data['routes'][0]['geometry']['coordinates'] as List<dynamic>;
+        setState(() {
+          _pickupRoutePoints = coords
+              .map((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
+              .toList();
+        });
+      }
+    } catch (_) {}
   }
-}
 
-class DriverHomeScreen extends StatelessWidget {
-  final User user;
-  final Map<String, dynamic> profile;
-  const DriverHomeScreen({
-    super.key,
-    required this.user,
-    required this.profile,
-  });
-
-  Future<void> _acceptRide(String rideId) async {
+  Future<void> _acceptRide(String rideId, Map<String, dynamic> rideData) async {
+    final uid = FirebaseAuth.instance.currentUser!.uid;
     await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
       'status': 'accepted',
-      'driverId': user.uid,
-      'driverName': profile['name'] ?? 'Driver',
-      'driverPhone': profile['phone'] ?? '',
-      'driverCarModel': profile['carModel'] ?? '',
-      'driverCarColor': profile['carColor'] ?? '',
-      'driverCarPlate': profile['carPlate'] ?? '',
+      'driverId': uid,
+      'driverName': widget.userData['name'] ?? 'Driver',
+      'driverPhone': widget.userData['phone'] ?? '',
+      'driverCar': widget.userData['car'] ?? 'Taxi',
+      'driverLat': _driverLocation.latitude,
+      'driverLng': _driverLocation.longitude,
     });
+
+    final pickup = LatLng(
+      (rideData['pickupLat'] as num).toDouble(),
+      (rideData['pickupLng'] as num).toDouble(),
+    );
+
+    setState(() {
+      _acceptedRide = {...rideData, 'id': rideId};
+      _sawariPickupPoint = pickup;
+    });
+
+    await _drawPickupRoute(_driverLocation, pickup);
+    _mapController.move(pickup, 14);
   }
 
-  Future<void> _completeRide(String rideId) async {
-    await FirebaseFirestore.instance
-        .collection('rides')
-        .doc(rideId)
-        .update({'status': 'completed'});
+  Future<void> _completeRide() async {
+    if (_acceptedRide != null) {
+      await FirebaseFirestore.instance
+          .collection('rides')
+          .doc(_acceptedRide!['id'])
+          .update({'status': 'completed'});
+    }
+    setState(() {
+      _acceptedRide = null;
+      _sawariPickupPoint = null;
+      _pickupRoutePoints = [];
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            const Icon(Icons.local_taxi_rounded, size: 22),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('BugtiCab Driver',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                Text(
-                  '${profile['carColor']} ${profile['carModel']} • ${profile['carPlate']}',
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
-              ],
-            ),
-          ],
-        ),
+        title: const Text('BugtiCab - Driver'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.account_circle),
-            onPressed: () => _showProfileDialog(context, profile),
+            icon: const Icon(Icons.my_location),
+            onPressed: _trackDriverLocation,
           ),
           IconButton(
             icon: const Icon(Icons.logout),
             onPressed: () => FirebaseAuth.instance.signOut(),
-          ),
-        ],
-      ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance.collection('rides').snapshots(),
-        builder: (context, snapshot) {
-          if (!snapshot.hasData) {
-            return const Center(
-              child: CircularProgressIndicator(color: Color(0xFFFFC107)),
-            );
-          }
-          final docs = snapshot.data!.docs.where((d) {
-            final data = d.data() as Map<String, dynamic>;
-            final status = data['status'];
-            return status == 'open' ||
-                (status == 'accepted' && data['driverId'] == user.uid);
-          }).toList();
-
-          if (docs.isEmpty) {
-            return const Center(
-              child: Text(
-                'No passenger requests available right now.',
-                style: TextStyle(color: Colors.grey),
-              ),
-            );
-          }
-
-          return ListView.builder(
-            padding: const EdgeInsets.all(14),
-            itemCount: docs.length,
-            itemBuilder: (context, index) {
-              final doc = docs[index];
-              final data = doc.data() as Map<String, dynamic>;
-              final status = data['status'] ?? 'open';
-              final passengerName = data['passengerName'] ?? 'Passenger';
-              final passengerPhone = data['passengerPhone'] ?? '';
-
-              return Card(
-                color: const Color(0xFF1E1E1E),
-                margin: const EdgeInsets.only(bottom: 10),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFFFC107),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.person_rounded,
-                              color: Colors.black,
-                              size: 24,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  passengerName,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                  ),
-                                ),
-                                Text(
-                                  '${data['pickup']} -> ${data['dropoff']}',
-                                  style: const TextStyle(color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Text(
-                            'PKR ${data['fare']}',
-                            style: const TextStyle(
-                              color: Color(0xFFFFC107),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      if (status == 'open')
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            onPressed: () => _acceptRide(doc.id),
-                            icon: const Icon(Icons.check_circle),
-                            label: const Text(
-                              'Accept Ride',
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFFFC107),
-                              foregroundColor: Colors.black,
-                            ),
-                          ),
-                        )
-                      else
-                        _ActionButtons(
-                          rideId: doc.id,
-                          chatTitle: 'Chat with $passengerName',
-                          otherPhone: passengerPhone,
-                          senderName: profile['name'] ?? 'Driver',
-                          onComplete: () => _completeRide(doc.id),
-                        ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-}
-
-void _showProfileDialog(BuildContext context, Map<String, dynamic> profile) {
-  final isDriver = profile['role'] == 'driver';
-  showDialog(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF1E1E1E),
-      title: Text(
-        isDriver ? 'Driver Profile' : 'Passenger Profile',
-        style: const TextStyle(color: Color(0xFFFFC107)),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Name: ${profile['name'] ?? ''}'),
-          Text('Phone: ${profile['phone'] ?? ''}'),
-          Text('City: ${profile['city'] ?? ''}'),
-          Text('Address: ${profile['address'] ?? ''}'),
-          if (isDriver) ...[
-            const SizedBox(height: 6),
-            Text('Car Model: ${profile['carModel'] ?? ''}'),
-            Text('Car Color: ${profile['carColor'] ?? ''}'),
-            Text('Number Plate: ${profile['carPlate'] ?? ''}'),
-          ],
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Close'),
-        ),
-      ],
-    ),
-  );
-}
-
-Widget _inputField(
-  TextEditingController ctrl,
-  String label,
-  IconData icon, {
-  TextInputType keyboard = TextInputType.text,
-}) {
-  return Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: TextField(
-      controller: ctrl,
-      keyboardType: keyboard,
-      decoration: InputDecoration(
-        labelText: label,
-        prefixIcon: Icon(icon),
-        border: const OutlineInputBorder(),
-      ),
-    ),
-  );
-}
-
-class _RoleCard extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _RoleCard({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFFFFC107) : const Color(0xFF1E1E1E),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? const Color(0xFFFFC107) : Colors.grey.shade800,
-            width: 1.5,
-          ),
-        ),
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: selected ? Colors.black : const Color(0xFF2C2C2C),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                icon,
-                size: 34,
-                color: selected ? const Color(0xFFFFC107) : Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: selected ? Colors.black : Colors.white,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _GoogleLogo extends StatelessWidget {
-  const _GoogleLogo();
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: const Size(24, 24),
-      painter: _GoogleLogoPainter(),
-    );
-  }
-}
-
-class _GoogleLogoPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double h = size.height;
-    final center = Offset(w / 2, h / 2);
-    final radius = w * 0.42;
-    final stroke = w * 0.18;
-
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.butt;
-
-    final rect = Rect.fromCircle(center: center, radius: radius);
-
-    paint.color = const Color(0xFFEA4335);
-    canvas.drawArc(rect, -2.55, 1.85, false, paint);
-
-    paint.color = const Color(0xFFFBBC05);
-    canvas.drawArc(rect, 2.35, 1.38, false, paint);
-
-    paint.color = const Color(0xFF34A853);
-    canvas.drawArc(rect, 0.72, 1.63, false, paint);
-
-    paint.color = const Color(0xFF4285F4);
-    canvas.drawArc(rect, -0.05, 0.80, false, paint);
-
-    final barPaint = Paint()
-      ..color = const Color(0xFF4285F4)
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.butt;
-    canvas.drawLine(
-      Offset(w * 0.50, h * 0.50),
-      Offset(w * 0.92, h * 0.50),
-      barPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _ActionButtons extends StatelessWidget {
-  final String rideId;
-  final String chatTitle;
-  final String otherPhone;
-  final String senderName;
-  final VoidCallback onComplete;
-
-  const _ActionButtons({
-    required this.rideId,
-    required this.chatTitle,
-    required this.otherPhone,
-    required this.senderName,
-    required this.onComplete,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        ElevatedButton.icon(
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => ChatScreen(
-                  rideId: rideId,
-                  title: chatTitle,
-                  otherPhone: otherPhone,
-                  senderName: senderName,
-                ),
-              ),
-            );
-          },
-          icon: const Icon(Icons.chat_rounded, size: 18),
-          label: const Text('Chat'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFFFFC107),
-            foregroundColor: Colors.black,
-          ),
-        ),
-        ElevatedButton.icon(
-          onPressed: () => _launchCall(otherPhone),
-          icon: const Icon(Icons.call, size: 18),
-          label: const Text('Call'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.blueAccent,
-            foregroundColor: Colors.white,
-          ),
-        ),
-        ElevatedButton.icon(
-          onPressed: () => _launchWhatsApp(otherPhone),
-          icon: const Icon(Icons.message, size: 18),
-          label: const Text('WhatsApp'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.green,
-            foregroundColor: Colors.white,
-          ),
-        ),
-        OutlinedButton(
-          onPressed: onComplete,
-          child: const Text('Complete'),
-        ),
-      ],
-    );
-  }
-}
-
-class ChatScreen extends StatefulWidget {
-  final String rideId;
-  final String title;
-  final String otherPhone;
-  final String senderName;
-
-  const ChatScreen({
-    super.key,
-    required this.rideId,
-    required this.title,
-    required this.otherPhone,
-    required this.senderName,
-  });
-
-  @override
-  State<ChatScreen> createState() => _ChatScreenState();
-}
-
-class _ChatScreenState extends State<ChatScreen> {
-  final _msgCtrl = TextEditingController();
-  final _user = FirebaseAuth.instance.currentUser!;
-
-  Future<void> _send() async {
-    final text = _msgCtrl.text.trim();
-    if (text.isEmpty) return;
-    _msgCtrl.clear();
-    await FirebaseFirestore.instance
-        .collection('rides')
-        .doc(widget.rideId)
-        .collection('messages')
-        .add({
-      'senderId': _user.uid,
-      'senderName': widget.senderName,
-      'text': text,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.call, color: Colors.blueAccent),
-            onPressed: () => _launchCall(widget.otherPhone),
-          ),
-          IconButton(
-            icon: const Icon(Icons.message, color: Colors.greenAccent),
-            onPressed: () => _launchWhatsApp(widget.otherPhone),
           ),
         ],
       ),
       body: Column(
         children: [
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('rides')
-                  .doc(widget.rideId)
-                  .collection('messages')
-                  .orderBy('createdAt', descending: false)
-                  .snapshots(),
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return const Center(
-                    child: CircularProgressIndicator(color: Color(0xFFFFC107)),
-                  );
-                }
-                final msgs = snapshot.data!.docs;
-                if (msgs.isEmpty) {
-                  return const Center(
-                    child: Text(
-                      'Say hello to start chatting!',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  );
-                }
-                return ListView.builder(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: msgs.length,
-                  itemBuilder: (context, index) {
-                    final data = msgs[index].data() as Map<String, dynamic>;
-                    final isMe = data['senderId'] == _user.uid;
-                    return Align(
-                      alignment:
-                          isMe ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isMe
-                              ? const Color(0xFFFFC107)
-                              : const Color(0xFF2A2A2A),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              data['senderName'] ?? '',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: isMe ? Colors.black54 : Colors.grey,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              data['text'] ?? '',
-                              style: TextStyle(
-                                color: isMe ? Colors.black : Colors.white,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ],
-                        ),
+            flex: 3,
+            child: FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: _driverLocation,
+                initialZoom: 15,
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.bugticab.app',
+                ),
+                if (_pickupRoutePoints.isNotEmpty)
+                  PolylineLayer(
+                    polylines: [
+                      Polyline(
+                        points: _pickupRoutePoints,
+                        strokeWidth: 6.0,
+                        color: Colors.cyanAccent,
                       ),
-                    );
-                  },
-                );
-              },
+                    ],
+                  ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: _driverLocation,
+                      width: 45,
+                      height: 45,
+                      child: const Icon(Icons.local_taxi, color: Colors.amber, size: 42),
+                    ),
+                    if (_sawariPickupPoint != null)
+                      Marker(
+                        point: _sawariPickupPoint!,
+                        width: 45,
+                        height: 45,
+                        child: const Icon(Icons.person_pin_circle, color: Colors.greenAccent, size: 45),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _msgCtrl,
-                      decoration: const InputDecoration(
-                        hintText: 'Type a message...',
-                        border: OutlineInputBorder(),
-                      ),
+          Expanded(
+            flex: 2,
+            child: Container(
+              color: const Color(0xFF1E1E1E),
+              padding: const EdgeInsets.all(12),
+              child: _acceptedRide != null
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Active Sawari: ${_acceptedRide!['sawariName']} (Rs. ${_acceptedRide!['fare']})',
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.bold, color: Colors.amber),
+                        ),
+                        const SizedBox(height: 6),
+                        Text('Phone: ${_acceptedRide!['sawariPhone']}'),
+                        Text('Manzil: ${_acceptedRide!['dropLabel']}'),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Neeli (Cyan) line follow kar ke Sawari ke pickup point par jayein.',
+                          style: TextStyle(color: Colors.cyanAccent),
+                        ),
+                        const Spacer(),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                          onPressed: _completeRide,
+                          child: const Text('Sawari Drop & Ride Complete',
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    )
+                  : StreamBuilder<QuerySnapshot>(
+                      stream: FirebaseFirestore.instance
+                          .collection('rides')
+                          .where('status', isEqualTo: 'pending')
+                          .snapshots(),
+                      builder: (context, snapshot) {
+                        if (!snapshot.hasData) {
+                          return const Center(child: CircularProgressIndicator());
+                        }
+                        final docs = snapshot.data!.docs;
+                        if (docs.isEmpty) {
+                          return const Center(
+                            child: Text('Abhi koi nayi ride request nahi hai...'),
+                          );
+                        }
+                        return ListView.builder(
+                          itemCount: docs.length,
+                          itemBuilder: (context, index) {
+                            final doc = docs[index];
+                            final data = doc.data() as Map<String, dynamic>;
+                            return Card(
+                              color: Colors.black54,
+                              child: ListTile(
+                                title: Text(
+                                  '${data['sawariName']} - Rs. ${data['fare']}',
+                                  style: const TextStyle(
+                                      color: Colors.amber, fontWeight: FontWeight.bold),
+                                ),
+                                subtitle: Text('Manzil: ${data['dropLabel']}'),
+                                trailing: ElevatedButton(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.green,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: () => _acceptRide(doc.id, data),
+                                  child: const Text('Accept'),
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    onPressed: _send,
-                    icon: const Icon(Icons.send_rounded),
-                    style: IconButton.styleFrom(
-                      backgroundColor: const Color(0xFFFFC107),
-                      foregroundColor: Colors.black,
-                    ),
-                  ),
-                ],
-              ),
             ),
           ),
         ],
       ),
     );
   }
-}
-
-Future<void> _launchCall(String phone) async {
-  final clean = phone.replaceAll(RegExp(r'[^0-9+]'), '');
-  if (clean.isEmpty) return;
-  await launchUrl(Uri.parse('tel:$clean'), mode: LaunchMode.externalApplication);
-}
-
-Future<void> _launchWhatsApp(String phone) async {
-  var clean = phone.replaceAll(RegExp(r'[^0-9]'), '');
-  if (clean.startsWith('0')) {
-    clean = '92${clean.substring(1)}';
-  }
-  if (clean.isEmpty) return;
-  await launchUrl(
-    Uri.parse('https://wa.me/$clean'),
-    mode: LaunchMode.externalApplication,
-  );
 }
